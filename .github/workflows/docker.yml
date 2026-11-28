@@ -182,13 +182,13 @@ jobs:
           scripts/trivy-summary.sh "web UI image built from this commit" trivy-ui.json
       - name: Upload scan results to GitHub code scanning
         if: always() && matrix.platform == 'linux/amd64' && hashFiles('trivy.sarif') != ''
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           sarif_file: trivy.sarif
           category: trivy-image
       - name: Upload scan results of the web UI to GitHub code scanning
         if: always() && matrix.platform == 'linux/amd64' && hashFiles('trivy-ui.sarif') != ''
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           sarif_file: trivy-ui.sarif
           category: trivy-ui-image
@@ -437,7 +437,7 @@ jobs:
         env:
           TOOL: ${{ matrix.tool }}
         run: scripts/sarif-label.sh trivy-latest.sarif "$TOOL" "$IMAGE:latest (released image)"
-      - uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           sarif_file: trivy-latest.sarif
           category: ${{ matrix.category }}
