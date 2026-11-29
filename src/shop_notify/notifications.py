@@ -35,6 +35,15 @@ class Notifier(Protocol):
         """Send ``listings``; ``initial`` marks the existing items found on the first run."""
         ...
 
+    @property
+    def routes(self) -> dict[str, str]:
+        """Delivery targets of the outbox and their delivery groups."""
+        ...
+
+    def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
+        """Send ``listings`` to one target of ``routes``; False if it failed."""
+        ...
+
 
 class Sender(Protocol):
     """Sends an already rendered message, reporting the result per target."""
@@ -408,15 +417,12 @@ class MultiNotifier:
         return {
             target: group
             for notifier in self._notifiers
-            if isinstance(notifier, (AppriseNotifier, ConsoleNotifier, MultiNotifier))
             for target, group in notifier.routes.items()
         }
 
     def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
         for notifier in self._notifiers:
-            if isinstance(notifier, (AppriseNotifier, ConsoleNotifier, MultiNotifier)) and (
-                target in notifier.routes
-            ):
+            if target in notifier.routes:
                 return notifier.deliver(target, listings, summary=summary)
         raise ValueError("unknown notification target")
 

@@ -3,13 +3,14 @@
 Schema version 5 (see ``docs/architecture.md`` for a diagram):
 
 - ``listings``: one row per listing ever seen, with its latest state; rows are kept
-  when a listing leaves the shop (``gone_since``). ``pending`` holds the notification
-  waiting to be sent for a listing (the notification queue); ``image_url`` and
+  when a listing leaves the shop (``gone_since``). ``pending`` holds the most important
+  notice waiting for a listing: the filter stage before it is delivered, and what the
+  API reports as pending; ``image_url`` and
   ``thumbnail_url`` its main image, looked up again when the listing changes.
 - ``listing_events``: append-only history per listing.
 - ``polls``: one row per poll, kept for ``poll_history_days``.
-- ``notification_outbox``: durable per-target notifications (``pending`` remains
-  the legacy/API summary); ``recipient_prices`` holds each group's baseline and
+- ``notification_outbox``: the delivery queue, one row per listing and target;
+  ``recipient_prices`` holds each group's baseline and
   ``delivery_groups`` its next digest slot.
 """
 
@@ -295,20 +296,23 @@ class ListingStore:
         """The last Etsy state-lookup error, to avoid repeating the warning every poll."""
         self.last_image_lookup_error: str | None = None
         """The last Etsy image-lookup error, likewise."""
-        self.outbox: Outbox | None = None
         self._readonly = readonly
         if readonly:
             self._db = _open_readonly(path)
-            return
-        self._db = sqlite3.connect(path)
-        self._db.execute("PRAGMA foreign_keys = ON")
-        try:
-            self._migrate(path)
-            # Readers (the API) and the poller don't block each other
-            self._db.execute("PRAGMA journal_mode = WAL")
-        except BaseException:
-            self._db.close()
-            raise
+        else:
+            self._db = sqlite3.connect(path)
+            self._db.execute("PRAGMA foreign_keys = ON")
+            try:
+                self._migrate(path)
+                # Readers (the API) and the poller don't block each other
+                self._db.execute("PRAGMA journal_mode = WAL")
+            except BaseException:
+                self._db.close()
+                raise
+        # Without routes nothing is delivered: ``pending`` keeps the notices until
+        # ``configure_delivery`` sets the targets
+        self.outbox = Outbox(self._db, {}, Schedule(), self.events_settings.price_change_percent)
+        self._delivery_configured = False
 
     def close(self) -> None:
         if not self._readonly:
@@ -413,7 +417,9 @@ class ListingStore:
     # -- polling --------------------------------------------------------------
 
     def configure_delivery(self, routes: dict[str, str], schedule: Schedule) -> Outbox:
-        if self.outbox is None:
+        """Set the delivery targets and schedule, once per store."""
+        if not self._delivery_configured:
+            self._delivery_configured = True
             self.outbox = Outbox(
                 self._db, routes, schedule, self.events_settings.price_change_percent
             )
@@ -514,14 +520,13 @@ class ListingStore:
         """Queue the first enabled notice, unless a more important one is waiting."""
         enabled = self.events_settings.enabled
         candidates = [n for n in candidates if n.kind in enabled]
-        if self.outbox is not None:
-            if per_group is not None:
-                per_group = {
-                    group: [n for n in notices if n.kind in enabled]
-                    for group, notices in per_group.items()
-                }
-                candidates += [n for notices in per_group.values() for n in notices]
-            self.outbox.queue(listing_id, candidates, per_group=per_group)
+        if per_group is not None:
+            per_group = {
+                group: [n for n in notices if n.kind in enabled]
+                for group, notices in per_group.items()
+            }
+            candidates += [n for notices in per_group.values() for n in notices]
+        self.outbox.queue(listing_id, candidates, per_group=per_group)
         notice = next(iter(candidates), None)
         if notice is None:
             return
@@ -608,13 +613,11 @@ class ListingStore:
             """,
             (now, item.model_dump_json(), item.listing_id),
         )
-        per_group = None
-        if self.outbox is not None:
-            low_notices = [n for n in candidates if n.kind == "low_stock"]
-            per_group = {
-                group: appearances + self._price_notices(item, old, baseline) + low_notices
-                for group, baseline in self.outbox.prices(item.listing_id).items()
-            }
+        low_notices = [n for n in candidates if n.kind == "low_stock"]
+        per_group = {
+            group: appearances + self._price_notices(item, old, baseline) + low_notices
+            for group, baseline in self.outbox.prices(item.listing_id).items()
+        }
         self._queue(item.listing_id, pending, candidates, per_group=per_group)
         return appeared
 
@@ -639,18 +642,16 @@ class ListingStore:
         present = [item.listing_id for item in listings]
         placeholders = ",".join("?" * len(present))
         absent = f"listing_id NOT IN ({placeholders})" if present else "1"
-        # Routed delivery also tracks never-delivered listings so stale new
-        # notices can be discarded. Legacy callers retain the old queue behavior.
+        # Never-notified listings are tracked too, so that stale new notices are discarded
         result.newly_missing = [
             row[0]
             for row in self._db.execute(
                 f"""
                 UPDATE listings SET missing_since = ?
-                WHERE {absent} AND (notified_date IS NOT NULL OR ?)
-                    AND missing_since IS NULL AND gone_since IS NULL
+                WHERE {absent} AND missing_since IS NULL AND gone_since IS NULL
                 RETURNING listing_id
                 """,  # only placeholders are interpolated
-                (now, *present, self.outbox is not None),
+                (now, *present),
             ).fetchall()
         ]
         result.missing = len(result.newly_missing)
@@ -725,8 +726,7 @@ class ListingStore:
         now = int(time.time())
         with self._db:
             for item in listings:
-                if self.outbox is not None:
-                    self.outbox.record(item.listing_id)
+                self.outbox.record(item.listing_id)
                 updated = self._db.execute(
                     """
                     UPDATE listings SET notified_date = ?, filtered = 0, pending = NULL,
@@ -752,8 +752,7 @@ class ListingStore:
         now = int(time.time())
         with self._db:
             for item, reason in listings:
-                if self.outbox is not None:
-                    self.outbox.discard(item.listing_id)
+                self.outbox.discard(item.listing_id)
                 updated = self._db.execute(
                     """
                     UPDATE listings SET notified_date = ?, pending = NULL,

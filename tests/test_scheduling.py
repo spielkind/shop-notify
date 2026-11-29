@@ -1,3 +1,4 @@
+import logging
 import os
 import sqlite3
 import time
@@ -269,7 +270,10 @@ def test_ordinary_immediate_delivery_keeps_per_item_messages(
     ]
 
 
-def test_partial_failure_retries_only_failed_after_restart(tmp_path: Path) -> None:
+def test_partial_failure_retries_only_failed_after_restart(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
     path = tmp_path / "test.db"
     notifier = AppriseNotifier(urls="shoptest://success shoptest://fail")
     schedule = Schedule()
@@ -289,6 +293,7 @@ def test_partial_failure_retries_only_failed_after_restart(tmp_path: Path) -> No
             cli.run_once(client([priced(30)]), store, MultiNotifier([]), 1, schedule=schedule) == 0
         )
         assert store.pending()
+        assert "No notification targets: 1 item(s) stay queued" in caplog.text
     # Reordering destinations on restart must not replay successful targets.
     notifier = AppriseNotifier(urls="shoptest://fail shoptest://success")
     with ListingStore(path) as store, patch.object(notifier, "deliver", return_value=True) as send:

@@ -68,14 +68,16 @@ def test_new_listings_keep_the_given_order(store: ListingStore) -> None:
         ]
 
 
-def test_unnotified_listing_survives_disappearing(store: ListingStore) -> None:
+def test_unnotified_listing_is_tracked_when_disappearing(store: ListingStore) -> None:
+    # Without delivery targets the notice stays queued; the outbox discards it once
+    # a target exists, as a stale new notice (see test_main)
     with at(100):
         sync(store, [make_listing(1)])
     with at(100 + 48 * HOUR):
         result = sync(store, [])
     assert ids(result.pending) == [1]
-    assert result.missing == 0
-    assert result.gone == []
+    assert result.missing == 1
+    assert ids(result.gone) == [1]
 
 
 def test_briefly_missing_listing_is_recorded_but_not_notified(store: ListingStore) -> None:

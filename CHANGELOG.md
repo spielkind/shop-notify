@@ -8,6 +8,28 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-11-29
+
+### Changed
+- The per-target outbox is the only notification queue: every notifier (console,
+  Apprise, both) is delivered through it, also when `run_once` is called without a
+  schedule
+- Without any notification target, the log says how many notifications stay queued
+  until a target is configured
+- Listings that were never notified are tracked as missing/gone too; a queued `new`
+  notification of a listing that is gone or sold out is discarded (as with targets
+  since 1.8)
+
+### Removed
+- The legacy delivery path (notify all, then mark the queue as notified) and the
+  optional outbox in `ListingStore`
+
+### Internal
+- `Notifier` includes `routes` and `deliver`; `ListingStore.outbox` always exists
+  (without routes until `configure_delivery`)
+- `listings.pending` stays as the filter stage and the API's `pending` field; no schema
+  change (version 5)
+
 ## [1.8.2] - 2026-11-29
 
 ### Security
@@ -346,7 +368,8 @@ until it has been verified against the real Etsy API with an approved key.
 
 Original version for the Etsy API v2 (never tagged).
 
-[Unreleased]: https://github.com/spielkind/shop-notify/compare/v1.8.2...HEAD
+[Unreleased]: https://github.com/spielkind/shop-notify/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/spielkind/shop-notify/compare/v1.8.2...v1.9.0
 [1.8.2]: https://github.com/spielkind/shop-notify/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/spielkind/shop-notify/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/spielkind/shop-notify/compare/v1.7.0...v1.8.0
