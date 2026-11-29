@@ -97,8 +97,18 @@ services:
     networks:
       - edge
       - backend
+    # The API is in every profile the UI is in, so it is always started with it. Not
+    # service_healthy: the API reports 503 while the poller hasn't created or is upgrading
+    # the database, and the UI shows that instead of not starting at all
     depends_on:
-      - api
+      api:
+        condition: service_started
+        restart: true
+    # The image's check, but probed every 2 s while starting, so that Caddy (which waits
+    # for a healthy UI) starts within seconds instead of after the first 60 s interval
+    healthcheck:
+      start_period: 30s
+      start_interval: 2s
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -130,8 +140,10 @@ services:
       - 443:443/udp
     networks:
       - edge
+    # The UI image has a HEALTHCHECK (GET /healthz)
     depends_on:
-      - ui
+      ui:
+        condition: service_healthy
     restart: unless-stopped
     read_only: true
     cap_drop:

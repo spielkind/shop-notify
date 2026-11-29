@@ -143,6 +143,8 @@ In `.env`; only the UI and Caddy get them – the UI doesn't see the Etsy creden
 | `UI_LANGUAGE` | `en` | Language of the UI |
 | `TZ` | `UTC` | Time zone of the times shown |
 | `UI_PROXY_DEPTH` | `1` | Proxies in front of the UI that add to `X-Forwarded-For` |
+| `UI_DATA_DIR` | `ui-data` (`/data` in the image) | Directory of the UI's database with the accounts and sessions; set by the image, only needed when running the UI without Docker |
+| `API_URL` | `http://127.0.0.1:8080` | Base URL of the API; `compose.yaml` sets `http://api:8080` |
 | `ACME_CA` | Let's Encrypt | Certificate authority of Caddy, e.g. the staging environment while trying it out |
 
 ## Backups and updates

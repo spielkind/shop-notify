@@ -111,7 +111,7 @@ All settings are read from `.env` in the working directory or from environment v
 | `NOTIFY_TEMPLATE_DIR` | – | Directory with [custom message templates](https://github.com/spielkind/shop-notify/blob/main/docs/notifications.md#message-templates) |
 | `DB_PATH` | `shop-notify.db` | SQLite database of seen items |
 | `HEARTBEAT_FILE` | next to `DB_PATH` | Touched after every successful poll, used by the [health check](#health-check) |
-| `LOG_FILE` | `shop-notify.log` | Log file; empty to log to stdout only |
+| `LOG_FILE` | `shop-notify.log` | Log file; empty to log to stdout only. Rotated at 5 MB, keeping 3 old files (`.1`–`.3`) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, … |
 | `ETSY_API_ENDPOINT` | Etsy Open API v3 | Only needed for testing |
 | `TZ` | UTC | Docker only: time zone for dates in notifications and logs, e.g. `Europe/Berlin` (locally and with systemd the system time zone is used) |

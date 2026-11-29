@@ -1,7 +1,7 @@
 {
 	"name": "shop-notify-ui",
 	"private": true,
-	"version": "1.8.1",
+	"version": "1.8.2",
 	"description": "Web UI for the history recorded by Shop Notify",
 	"license": "MIT",
 	"type": "module",
@@ -44,6 +44,7 @@
 	"imports": {
 		"#lib/*": "./src/lib/*"
 	},
+	"//": "overrides.minimatch: fixes GHSA-g3hv-75wg-m249 in the dependencies of eslint and typescript-eslint; remove it once they allow minimatch 11 themselves",
 	"overrides": {
 		"minimatch": "^11.0.1"
 	}

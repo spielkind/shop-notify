@@ -27,8 +27,9 @@
 				<a
 					href={link.href}
 					aria-current={page.url.pathname === link.href ? 'page' : undefined}
-					>{link.label}</a
 				>
+					{link.label}
+				</a>
 			{/each}
 		</nav>
 		<form method="POST" action={resolve('/logout')}>

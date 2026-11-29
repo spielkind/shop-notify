@@ -1,5 +1,6 @@
 import email
 import logging
+import logging.handlers
 import signal
 import time
 from collections.abc import Sequence
@@ -364,6 +365,12 @@ def test_setup_logging_writes_file(tmp_path: Path, restore_logging: None) -> Non
     logging.getLogger("shop_notify").debug("hello")
 
     assert "hello" in log_file.read_text()
+    handler = next(
+        h
+        for h in logging.getLogger().handlers
+        if isinstance(h, logging.handlers.RotatingFileHandler)
+    )
+    assert (handler.maxBytes, handler.backupCount) == (5 * 1024 * 1024, 3)
 
 
 @respx.mock

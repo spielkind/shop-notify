@@ -8,6 +8,29 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-11-29
+
+### Security
+- Web UI: the sign-in no longer redirects to another site via a `redirectTo` with
+  control characters (e.g. a tab: `/\t/evil.example`)
+- Web UI: concurrent sign-in attempts can no longer get around the limit of failed
+  sign-ins; without a client address (misconfigured proxy) the sign-in is refused
+  instead of sharing one limit for all clients
+- Web UI: security headers and `Cache-Control: no-store` also on the redirects and
+  errors of the host and sign-in check; an expired session cookie is deleted
+
+### Fixed
+- A listing that Etsy returns twice while paginating no longer makes the poll fail
+  (new listing) or records its events twice (known listing)
+- Etsy server errors (500, 502, 503, 504) are retried like rate limits
+- API: an unknown `before` cursor returns 400 instead of an empty page;
+  `/api/listings/{id}` returns at most the 500 most recent events
+
+### Changed
+- `LOG_FILE` is rotated at 5 MB (3 old files are kept)
+- Etsy error responses are shortened to 500 characters in the poll history and log
+- Compose: the UI is restarted with the API; Caddy starts once the UI is healthy
+
 ## [1.8.1] - 2026-11-17
 
 ### Security
@@ -323,7 +346,8 @@ until it has been verified against the real Etsy API with an approved key.
 
 Original version for the Etsy API v2 (never tagged).
 
-[Unreleased]: https://github.com/spielkind/shop-notify/compare/v1.8.1...HEAD
+[Unreleased]: https://github.com/spielkind/shop-notify/compare/v1.8.2...HEAD
+[1.8.2]: https://github.com/spielkind/shop-notify/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/spielkind/shop-notify/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/spielkind/shop-notify/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/spielkind/shop-notify/compare/v1.6.0...v1.7.0

@@ -23,6 +23,8 @@ export const en: Messages = {
 		invalid: 'Wrong username or password.',
 		tooManyAttempts: (minutes) =>
 			`Too many failed attempts. Try again in ${plural(minutes, 'minute', 'minutes')}.`,
+		noAddress:
+			'Signing in is not possible: the server is not set up correctly (client address missing).',
 		noUsers: 'No account has been set up yet. Create one on the server:',
 		noUsersCommand: 'docker compose exec ui shop-notify-ui set-password admin'
 	},

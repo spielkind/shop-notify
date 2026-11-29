@@ -8,7 +8,13 @@ import type { Actions, PageServerLoad } from './$types';
 /** Only local paths, so that the login can't redirect to another site. */
 function target(url: URL): string {
 	const path = url.searchParams.get('redirectTo') ?? '/';
-	return /^\/(?![/\\])/.test(path) ? path : '/';
+	// Browsers drop tabs and line breaks and treat \ as /, so "/\t/evil" means "//evil"
+	// eslint-disable-next-line no-control-regex
+	if (!path.startsWith('/') || /[\x00-\x1f\x7f\\]/.test(path)) {
+		return '/';
+	}
+	const parsed = new URL(path, url.origin);
+	return parsed.origin === url.origin ? parsed.pathname + parsed.search : '/';
 }
 
 export const load: PageServerLoad = ({ locals, url }) => {
@@ -28,8 +34,12 @@ export const actions: Actions = {
 		try {
 			address = getClientAddress();
 		} catch {
-			// ADDRESS_HEADER is set, but the request didn't come through the proxy
-			address = 'unknown';
+			// ADDRESS_HEADER is set, but the request didn't come through the proxy: without
+			// an address, the limit of failed sign-ins couldn't tell the clients apart
+			console.warn(
+				'Sign-in without a client address: check ADDRESS_HEADER and the reverse proxy'
+			);
+			return fail(400, { username, noAddress: true });
 		}
 
 		const time = now();
@@ -37,15 +47,16 @@ export const actions: Actions = {
 		if (wait > 0) {
 			return fail(429, { username, minutes: Math.ceil(wait / 60) });
 		}
+		// Counted before the (slow) password check, so concurrent attempts see it
+		limiter.failed(username, address, time);
 		const user = await verifyLogin(db, username, password);
 		if (!user) {
-			limiter.failed(username, address, time);
 			console.warn(
 				`Failed sign-in for ${JSON.stringify(username.slice(0, 64))} from ${address}`
 			);
 			return fail(400, { username, invalid: true });
 		}
-		limiter.succeeded(username);
+		limiter.succeeded(username, address, time);
 		const days = config.sessionDays;
 		cookies.set(SESSION_COOKIE, createSession(db, user.id, days, time), {
 			path: '/',

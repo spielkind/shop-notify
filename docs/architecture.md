@@ -87,7 +87,7 @@ The life cycle of a listing:
 ## Database
 
 A single SQLite file (`DB_PATH`). Listings are never deleted, events are only appended;
-polls are kept for `POLL_HISTORY_DAYS`. `shop-notify history` shows the content.
+polls are kept for `POLL_HISTORY_DAYS`. The listings and their `listing_events` history are kept permanently; only polls are pruned. `shop-notify history` shows the content.
 
 The poller is the only process that writes to the database. It uses SQLite's
 [write-ahead log](https://www.sqlite.org/wal.html), so that the [API](api.md) can read

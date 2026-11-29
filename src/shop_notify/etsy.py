@@ -132,17 +132,22 @@ class EtsyClient:
                 raise EtsyError(f"Request to {path} failed: {e}") from e
             self._update_quota(response)
 
-            if response.status_code != httpx.codes.TOO_MANY_REQUESTS or attempt >= self._retries:
+            if response.status_code not in _RETRY_STATUSES or attempt >= self._retries:
                 break
             delay = _retry_after(response, default=2.0**attempt)
-            log.warning("Rate limited by Etsy, retrying in %.0f s", delay)
+            if response.status_code == httpx.codes.TOO_MANY_REQUESTS:
+                log.warning("Rate limited by Etsy, retrying in %.0f s", delay)
+            else:
+                log.warning(
+                    "Etsy returned status %d, retrying in %.0f s", response.status_code, delay
+                )
             time.sleep(delay)
             attempt += 1
 
         if response.is_error:
             raise EtsyError(
                 f"Unexpected status {response.status_code} from {response.request.url}: "
-                f"{response.text}",
+                f"{_truncate(response.text)}",
                 status_code=response.status_code,
                 body=response.text,
             )
@@ -226,14 +231,24 @@ class EtsyClient:
                 )
             # Only listings that could be read count as received; an entry that fails
             # validation is missing from the result even if it carries a listing_id
-            seen.update(item.listing_id for item in listings)
-            yield from listings
+            for item in listings:
+                if item.listing_id not in seen:
+                    seen.add(item.listing_id)
+                    yield item
             offset += len(page.results)
             if not page.results or offset >= page.count:
                 break
         # Etsy's listing index is occasionally incomplete (the count is updated before
         # the list), and listings can shift between pages while paginating
         self.listings_reported, self.listings_received = page.count, len(seen)
+
+
+_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+MAX_ERROR_TEXT = 500
+
+
+def _truncate(text: str) -> str:
+    return text if len(text) <= MAX_ERROR_TEXT else text[:MAX_ERROR_TEXT] + "…"
 
 
 def _retry_after(response: httpx.Response, default: float) -> float:

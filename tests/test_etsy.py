@@ -305,3 +305,59 @@ def test_listing_dates() -> None:
 
     stored_by_older_version = Listing.model_validate(_listing(1))
     assert stored_by_older_version.listed == datetime.fromtimestamp(1_700_000_000, tz=UTC)
+
+
+@respx.mock
+def test_listings_shifting_between_pages_are_yielded_once() -> None:
+    respx.get(f"{BASE}shops/42/listings/active").mock(
+        side_effect=[
+            httpx.Response(200, json={"count": 4, "results": [_listing(1), _listing(2)]}),
+            httpx.Response(200, json={"count": 4, "results": [_listing(2), _listing(3)]}),
+        ]
+    )
+    with EtsyClient("key", "secret", base_url=BASE) as client:
+        assert [item.listing_id for item in client.active_listings(42)] == [1, 2, 3]
+        assert (client.listings_reported, client.listings_received) == (4, 3)
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+@respx.mock
+def test_server_errors_are_retried(status: int) -> None:
+    route = respx.get(f"{BASE}shops/42/listings/active").mock(
+        side_effect=[
+            httpx.Response(status),
+            httpx.Response(status, headers={"retry-after": "3"}),
+            httpx.Response(200, json={"count": 1, "results": [_listing(1)]}),
+        ]
+    )
+    with (
+        patch("shop_notify.etsy.time.sleep") as sleep,
+        EtsyClient("key", "secret", base_url=BASE) as client,
+    ):
+        assert len(list(client.active_listings(42))) == 1
+
+    assert [c.args[0] for c in sleep.call_args_list] == [1.0, 3.0]
+    assert route.call_count == 3
+
+
+@respx.mock
+def test_server_error_gives_up_after_retries() -> None:
+    respx.get(f"{BASE}shops/42/listings/active").mock(return_value=httpx.Response(503))
+    with (
+        patch("shop_notify.etsy.time.sleep") as sleep,
+        EtsyClient("key", "secret", base_url=BASE, retries=2) as client,
+        pytest.raises(EtsyError, match="503"),
+    ):
+        list(client.active_listings(42))
+    assert sleep.call_count == 2
+
+
+@respx.mock
+def test_error_message_truncates_long_body() -> None:
+    body = "x" * 2000
+    respx.get(f"{BASE}shops/42/listings/active").mock(return_value=httpx.Response(400, text=body))
+    with EtsyClient("key", "secret", base_url=BASE) as client, pytest.raises(EtsyError) as info:
+        list(client.active_listings(42))
+    assert str(info.value).endswith("x" * 500 + "…")
+    assert "x" * 501 not in str(info.value)
+    assert info.value.body == body

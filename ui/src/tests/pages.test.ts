@@ -308,6 +308,11 @@ describe('login', () => {
 		);
 		expect(body).toContain('Try again in 15 minutes.');
 	});
+
+	it('says when the server is not set up for sign-ins', () => {
+		const body = html(Login, { user: null, noUsers: false }, { username: '', noAddress: true });
+		expect(body).toContain('client address missing');
+	});
 });
 
 describe('error page', () => {

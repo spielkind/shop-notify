@@ -12,6 +12,14 @@ if (!getContext().config.domain) {
 	console.warn('UI_DOMAIN is not set: requests for any host name are answered');
 }
 
+/** Adds the security headers, also to the answers of the hook itself. */
+function secured(response: Response, url: URL): Response {
+	for (const [name, value] of Object.entries(securityHeaders(url.protocol === 'https:'))) {
+		response.headers.set(name, value);
+	}
+	return response;
+}
+
 export const handle: Handle = async ({ event, resolve }) => {
 	const { config, db } = getContext();
 	const { url, request } = event;
@@ -21,31 +29,39 @@ export const handle: Handle = async ({ event, resolve }) => {
 	}
 	// A request for another host means a misconfigured proxy (or a DNS rebinding attempt)
 	if (config.domain && url.hostname !== config.domain) {
-		return new Response(`This server only answers for ${config.domain}\n`, { status: 421 });
+		return secured(
+			new Response(`This server only answers for ${config.domain}\n`, { status: 421 }),
+			url
+		);
 	}
 
-	event.locals.user = sessionUser(db, event.cookies.get(SESSION_COOKIE), now());
+	const token = event.cookies.get(SESSION_COOKIE);
+	event.locals.user = sessionUser(db, token, now());
+	if (token && !event.locals.user) {
+		// Expired or ended session: the browser needn't send it again
+		event.cookies.delete(SESSION_COOKIE, { path: '/', secure: true });
+	}
 	event.locals.language = config.language;
 	event.locals.timeZone = config.timeZone;
 
 	if (!event.locals.user && !PUBLIC.has(url.pathname)) {
 		if (request.method !== 'GET' && request.method !== 'HEAD') {
-			return new Response('Sign in first\n', { status: 401 });
+			return secured(new Response('Sign in first\n', { status: 401 }), url);
 		}
 		const target =
 			url.pathname === '/'
 				? ''
 				: `?redirectTo=${encodeURIComponent(url.pathname + url.search)}`;
-		return new Response(null, { status: 303, headers: { Location: `/login${target}` } });
+		return secured(
+			new Response(null, { status: 303, headers: { Location: `/login${target}` } }),
+			url
+		);
 	}
 
 	const response = await resolve(event, {
 		transformPageChunk: ({ html }) => html.replace('%lang%', config.language)
 	});
-	for (const [name, value] of Object.entries(securityHeaders(url.protocol === 'https:'))) {
-		response.headers.set(name, value);
-	}
-	return response;
+	return secured(response, url);
 };
 
 export const handleError: HandleServerError = ({ kind, error }) => {

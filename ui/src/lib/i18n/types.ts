@@ -25,6 +25,7 @@ export interface Messages {
 		submit: string;
 		invalid: string;
 		tooManyAttempts: (minutes: number) => string;
+		noAddress: string;
 		noUsers: string;
 		noUsersCommand: string;
 	};

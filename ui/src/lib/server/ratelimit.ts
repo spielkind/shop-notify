@@ -50,6 +50,10 @@ export class LoginLimiter {
 		return wait;
 	}
 
+	/**
+	 * Records a failed attempt. Sign-ins record it before checking the password (which
+	 * takes a while), so that concurrent attempts can't all pass ``retryAfter()``.
+	 */
 	failed(user: string, address: string, time: number): void {
 		for (const [key, limit] of this.#keys(user, address)) {
 			const recent = this.#recent(key, limit, time).slice(-(limit.failures - 1));
@@ -64,8 +68,18 @@ export class LoginLimiter {
 		}
 	}
 
-	/** A successful sign-in clears the user's failures, not those of the address. */
-	succeeded(user: string): void {
+	/**
+	 * A successful sign-in clears the user's failures and takes back the attempt that
+	 * ``failed()`` recorded for the address at ``time`` before the password was checked;
+	 * earlier failures of the address still count.
+	 */
+	succeeded(user: string, address: string, time: number): void {
 		this.#failures.delete(`user:${user.toLowerCase()}`);
+		const key = `address:${address}`;
+		const times = this.#failures.get(key);
+		const index = times?.lastIndexOf(time) ?? -1;
+		if (index >= 0) {
+			times!.splice(index, 1);
+		}
 	}
 }

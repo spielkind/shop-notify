@@ -87,10 +87,11 @@ describe('handle', () => {
 	function request(url: string, init: { method?: string; cookie?: string } = {}) {
 		const resolved: object[] = [];
 		const locals = {} as App.Locals;
+		const jar = cookieJar(init.cookie ? { [SESSION_COOKIE]: init.cookie } : {});
 		const event = {
 			url: new URL(url),
 			request: new Request(url, { method: init.method ?? 'GET' }),
-			cookies: cookieJar(init.cookie ? { [SESSION_COOKIE]: init.cookie } : {}).cookies,
+			cookies: jar.cookies,
 			locals
 		};
 		const resolve = async (
@@ -105,6 +106,7 @@ describe('handle', () => {
 			return new Response(html ?? 'page');
 		};
 		return {
+			jar,
 			locals,
 			resolved,
 			response: hooks.handle({ event, resolve } as never) as Promise<Response>
@@ -121,6 +123,32 @@ describe('handle', () => {
 		const r = await request('https://evil.example/login').response;
 		expect(r.status).toBe(421);
 		expect(await r.text()).toContain('only answers for shop.example.com');
+		expect(r.headers.get('x-frame-options')).toBe('DENY');
+		expect(r.headers.get('cache-control')).toBe('no-store');
+	});
+
+	it('adds the security headers to its own answers', async () => {
+		for (const [url, method] of [
+			['https://shop.example.com/events', 'GET'],
+			['https://shop.example.com/logout', 'POST']
+		] as const) {
+			const r = await request(url, { method }).response;
+			expect(r.headers.get('x-content-type-options')).toBe('nosniff');
+			expect(r.headers.get('cache-control')).toBe('no-store');
+			expect(r.headers.get('strict-transport-security')).toBe('max-age=31536000');
+		}
+	});
+
+	it('deletes the cookie of an unknown or expired session', async () => {
+		const { jar, response, locals } = request('https://shop.example.com/events', {
+			cookie: 'expired'
+		});
+		expect((await response).status).toBe(303);
+		expect(locals.user).toBeNull();
+		expect(jar.deleted).toEqual([SESSION_COOKIE]);
+		const fresh = request('https://shop.example.com/login');
+		await fresh.response;
+		expect(fresh.jar.deleted).toEqual([]);
 	});
 
 	it('sends visitors who are not signed in to the login page', async () => {
@@ -148,9 +176,12 @@ describe('handle', () => {
 
 	it('lets signed-in users in', async () => {
 		const { user, token } = await signedIn(test.context.db);
-		const { response, locals } = request('http://shop.example.com/events', { cookie: token });
+		const { response, locals, jar } = request('http://shop.example.com/events', {
+			cookie: token
+		});
 		const r = await response;
 		expect(r.status).toBe(200);
+		expect(jar.deleted).toEqual([]);
 		expect(locals.user).toEqual(user);
 		// no HSTS over plain HTTP
 		expect(r.headers.get('strict-transport-security')).toBeNull();
@@ -364,6 +395,15 @@ describe('login', () => {
 			['?redirectTo=%2F%2Fevil.example', '/'],
 			['?redirectTo=https%3A%2F%2Fevil.example', '/'],
 			['?redirectTo=%2F%5Cevil.example', '/'],
+			['?redirectTo=%2F%09%2Fevil.example', '/'],
+			['?redirectTo=%2F%0A%2Fevil.example', '/'],
+			['?redirectTo=%2F%0D%2Fevil.example', '/'],
+			['?redirectTo=%09%2F%2Fevil.example', '/'],
+			['?redirectTo=%2F%2F%2Fevil.example', '/'],
+			['?redirectTo=http%3A%2F%2Fshop.example.com%2Fpolls', '/'],
+			['?redirectTo=javascript%3Aalert(1)', '/'],
+			['?redirectTo=%2Flistings%3Fsort%3Dtitle', '/listings?sort=title'],
+			['?redirectTo=%2Fevents%2F..%2Fpolls%23top', '/polls'],
 			['', '/']
 		]) {
 			const url = new URL(`https://shop.example.com/login${target}`);
@@ -402,12 +442,62 @@ describe('login', () => {
 		]);
 	});
 
+	it('refuses sign-ins without a client address', async () => {
+		const { context } = testContext();
+		await signedIn(context.db);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const { result, jar } = submit({ username: 'admin', password: PASSWORD });
+		expect(await result).toMatchObject({
+			status: 400,
+			data: { username: 'admin', noAddress: true }
+		});
+		expect(jar.set).toEqual([]);
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining('ADDRESS_HEADER'));
+	});
+
+	it('counts concurrent attempts before checking the passwords', async () => {
+		const { context } = testContext();
+		await signedIn(context.db);
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const results = await Promise.all(
+			Array.from(
+				{ length: 8 },
+				() => submit({ username: 'admin', password: 'wrong' }, '', '10.0.0.1').result
+			)
+		);
+		expect(results.map((r) => (r as { status: number }).status)).toEqual([
+			400, 400, 400, 400, 400, 429, 429, 429
+		]);
+	});
+
+	it('takes back the attempt of a successful sign-in', async () => {
+		const { context } = testContext();
+		await signedIn(context.db);
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		for (let i = 0; i < 4; i++) {
+			await submit({ username: 'admin', password: 'wrong' }, '', '10.0.0.1').result;
+		}
+		expect(
+			isRedirect(
+				await submit({ username: 'admin', password: PASSWORD }, '', '10.0.0.1').result
+			)
+		).toBe(true);
+		for (let i = 0; i < 5; i++) {
+			const { result } = submit({ username: 'admin', password: 'wrong' }, '', '10.0.0.1');
+			expect(await result).toMatchObject({ status: 400 });
+		}
+	});
+
 	it('rejects a wrong password, then too many attempts', async () => {
 		const { context } = testContext();
 		await signedIn(context.db);
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		for (let i = 0; i < 5; i++) {
-			const { result } = submit({ username: 'admin\nfake log line', password: 'wrong' });
+			const { result } = submit(
+				{ username: 'admin\nfake log line', password: 'wrong' },
+				'',
+				'10.0.0.7'
+			);
 			expect(await result).toMatchObject({
 				status: 400,
 				data: { username: 'admin\nfake log line', invalid: true }
@@ -415,9 +505,13 @@ describe('login', () => {
 		}
 		// the user name is logged escaped, so it can't forge log lines
 		expect(warn).toHaveBeenCalledWith(
-			'Failed sign-in for "admin\\nfake log line" from unknown'
+			'Failed sign-in for "admin\\nfake log line" from 10.0.0.7'
 		);
-		const { result, jar } = submit({ username: 'admin\nfake log line', password: PASSWORD });
+		const { result, jar } = submit(
+			{ username: 'admin\nfake log line', password: PASSWORD },
+			'',
+			'10.0.0.7'
+		);
 		expect(await result).toMatchObject({ status: 429, data: { minutes: 15 } });
 		expect(jar.set).toEqual([]);
 	});

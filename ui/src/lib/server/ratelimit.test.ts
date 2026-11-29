@@ -39,8 +39,25 @@ describe('LoginLimiter', () => {
 		for (let i = 0; i < 5; i++) {
 			limiter.failed('admin', '10.0.0.1', 1000);
 		}
-		limiter.succeeded('ADMIN');
+		limiter.succeeded('ADMIN', '10.0.0.1', 1000);
 		expect(limiter.retryAfter('admin', '10.0.0.2', 1000)).toBe(0);
+	});
+
+	it('takes back the attempt of a successful sign-in for the address only once', () => {
+		const limiter = new LoginLimiter({
+			user: DEFAULT_LIMITS.user,
+			address: { failures: 2, seconds: 100 }
+		});
+		limiter.failed('a', 'x', 10);
+		limiter.failed('b', 'x', 20);
+		expect(limiter.retryAfter('c', 'x', 20)).toBe(90);
+		limiter.succeeded('b', 'x', 20);
+		expect(limiter.retryAfter('c', 'x', 20)).toBe(0);
+		// nothing recorded at that time (or for that address): nothing to take back
+		limiter.succeeded('b', 'x', 20);
+		limiter.succeeded('b', 'y', 20);
+		limiter.failed('d', 'x', 30);
+		expect(limiter.retryAfter('c', 'x', 30)).toBe(80);
 	});
 
 	it('tracks a limited number of users and addresses', () => {

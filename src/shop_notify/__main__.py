@@ -1,5 +1,6 @@
 import argparse
 import logging
+import logging.handlers
 import signal
 import sys
 import threading
@@ -32,6 +33,9 @@ from shop_notify.systemd import SystemdNotifier
 
 log = logging.getLogger("shop_notify")
 
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUPS = 3
+
 
 class ImageOptions(TypedDict):
     images: bool
@@ -42,7 +46,11 @@ class ImageOptions(TypedDict):
 def setup_logging(settings: Settings) -> None:
     handlers: list[logging.Handler] = [logging.StreamHandler()]
     if settings.log_file:
-        handlers.append(logging.FileHandler(settings.log_file, encoding="utf-8"))
+        handlers.append(
+            logging.handlers.RotatingFileHandler(
+                settings.log_file, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8"
+            )
+        )
     logging.basicConfig(
         level=settings.log_level.upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

@@ -230,6 +230,7 @@ def test_listings_with_their_images(server: httpx.Client, db: Path) -> None:
         ("limit=0", "limit: Input should be greater than or equal to 1"),
         ("sort=price", "sort: Input should be 'newest', 'oldest'"),
         ("sort=title&before=2", "before: only works with sort=newest"),
+        ("before=999", "before: unknown cursor 999"),
     ],
 )
 def test_invalid_listing_parameters(server: httpx.Client, query: str, error: str) -> None:
@@ -396,3 +397,18 @@ def test_the_documented_schema_is_up_to_date() -> None:
     assert json.loads(SCHEMA_FILE.read_text(encoding="utf-8")) == api.schema(), (
         "Update it with: uv run python -m shop_notify.api > docs/schema/api.schema.json"
     )
+
+
+@pytest.mark.parametrize("path", ["/api/polls", "/api/events"])
+def test_unknown_cursor(server: httpx.Client, path: str) -> None:
+    response = server.get(path, params={"before": 999999})
+    assert response.status_code == 400
+    assert response.json() == {"error": "before: unknown cursor 999999"}
+
+
+def test_listing_events_are_limited_to_the_most_recent(
+    server: httpx.Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api, "MAX_LIMIT", 2)
+    events = server.get("/api/listings/1").json()["events"]
+    assert [e["event"] for e in events] == ["sold_out", "notified"]

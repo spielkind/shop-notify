@@ -93,6 +93,14 @@ _APPEARANCES = ("new", "back", "restocked")
 _MISSING_STATES = ("sold_out", "inactive", "expired", "removed")
 
 
+class UnknownCursorError(ValueError):
+    """The ``before`` cursor names a row that doesn't exist (anymore)."""
+
+    def __init__(self, cursor: int) -> None:
+        super().__init__(f"before: unknown cursor {cursor}")
+        self.cursor = cursor
+
+
 @dataclass(frozen=True)
 class EventSettings:
     """Which events are notified, and their thresholds."""
@@ -433,7 +441,9 @@ class ListingStore:
         missing or gone. The notifications are read with ``pending``.
         """
         now = int(time.time())
-        listings = list(listings)
+        # Listings can shift between pages while paginating; keep the first occurrence
+        listings = list({item.listing_id: item for item in reversed(list(listings))}.values())
+        listings.reverse()
         result = SyncResult()
         rows = {
             row[0]: row
@@ -838,6 +848,7 @@ class ListingStore:
             query += r" AND json_extract(l.result, '$.title') LIKE ? ESCAPE '\'"
             params.append(f"%{_escape_like(text)}%")
         if before is not None:
+            self._check_cursor("listing_events", "id", before)
             query += " AND (e.time, e.id) < (SELECT time, id FROM listing_events WHERE id = ?)"
             params.append(before)
         order = "DESC" if newest_first else "ASC"
@@ -856,6 +867,12 @@ class ListingStore:
             )
             for row in self._db.execute(query, params)
         ]
+
+    def _check_cursor(self, table: str, column: str, value: int) -> None:
+        # only called with the constant table and column names above
+        query = f"SELECT 1 FROM {table} WHERE {column} = ?"
+        if self._db.execute(query, (value,)).fetchone() is None:
+            raise UnknownCursorError(value)
 
     def listing(self, listing_id: int) -> StoredListing | None:
         """The latest recorded state of a listing, or None if it isn't known."""
@@ -890,6 +907,7 @@ class ListingStore:
             query += r" AND json_extract(result, '$.title') LIKE ? ESCAPE '\'"
             params.append(f"%{_escape_like(text)}%")
         if before is not None:
+            self._check_cursor("listings", "listing_id", before)
             query += (
                 " AND (first_seen, listing_id) <"
                 " (SELECT first_seen, listing_id FROM listings WHERE listing_id = ?)"
@@ -989,6 +1007,7 @@ class ListingStore:
         """
         params: list[Any] = [since]
         if before is not None:
+            self._check_cursor("polls", "id", before)
             query += " AND (time, id) < (SELECT time, id FROM polls WHERE id = ?)"
             params.append(before)
         order = "DESC" if newest_first else "ASC"
