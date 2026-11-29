@@ -42,3 +42,9 @@
 <main>
 	{@render children()}
 </main>
+
+{#if data.versions}
+	<footer class="muted">
+		{f.t.footer.versions(data.versions.ui, data.versions.poller)}
+	</footer>
+{/if}

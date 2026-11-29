@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { now } from '#lib/server/db.ts';
 import { createSession, SESSION_COOKIE } from '#lib/server/sessions.ts';
 import { setPassword, verifyLogin } from '#lib/server/users.ts';
+import { UI_VERSION } from '#lib/server/version.ts';
 import * as layout from '../routes/+layout.server.ts';
 import * as overview from '../routes/+page.server.ts';
 import * as events from '../routes/events/+page.server.ts';
@@ -209,16 +210,44 @@ describe('handle', () => {
 });
 
 describe('layout', () => {
-	it('passes the user, language and time zone on', () => {
+	it('passes the user, language, time zone and versions on', async () => {
+		testContext(() => [200, { status: 'ok', version: '1.0.0', schema_version: 5 }]);
 		expect(
-			call(layout.load, {
+			await call(layout.load, {
 				locals: { user: { id: 1, name: 'admin' }, language: 'en', timeZone: 'UTC' }
 			})
-		).toEqual({ user: 'admin', language: 'en', timeZone: 'UTC' });
-		expect(
-			call(layout.load, { locals: { user: null, language: 'en', timeZone: 'UTC' } })
-		).toMatchObject({ user: null });
+		).toEqual({
+			user: 'admin',
+			language: 'en',
+			timeZone: 'UTC',
+			versions: { ui: UI_VERSION, poller: '1.0.0' }
+		});
 		expect(layout.csr).toBe(false);
+	});
+
+	it('has no poller version while the API is unavailable', async () => {
+		testContext(() => [503, { error: 'no database' }]);
+		const data = await call(layout.load, {
+			locals: { user: { id: 1, name: 'admin' }, language: 'en', timeZone: 'UTC' }
+		});
+		expect(data).toMatchObject({ versions: { ui: UI_VERSION, poller: null } });
+	});
+
+	it('still renders the page when the API fails otherwise', async () => {
+		testContext(() => [500, { error: 'bug' }]);
+		const data = await call(layout.load, {
+			locals: { user: { id: 1, name: 'admin' }, language: 'en', timeZone: 'UTC' }
+		});
+		expect(data).toMatchObject({ versions: { ui: UI_VERSION, poller: null } });
+	});
+
+	it('shows no versions to visitors', async () => {
+		const { requests } = testContext();
+		const data = await call(layout.load, {
+			locals: { user: null, language: 'en', timeZone: 'UTC' }
+		});
+		expect(data).toMatchObject({ user: null, versions: null });
+		expect(requests).toEqual([]);
 	});
 });
 

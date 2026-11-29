@@ -40,6 +40,19 @@ describe('layout', () => {
 		expect(body).toContain('Signed in as admin');
 		expect(body).toContain('<form method="POST" action="/logout">');
 		expect(body).toContain('<p>content</p>');
+		expect(body).not.toContain('<footer');
+	});
+
+	it('shows the deployed version in the footer', () => {
+		const same = { ...base, versions: { ui: '1.9.1', poller: '1.9.1' } };
+		let body = render(Layout as never, { props: { data: same, children } } as never).body;
+		expect(body).toMatch(/<footer[^>]*>\s*Shop Notify 1\.9\.1\s*<\/footer>/);
+		const differ = { ...base, versions: { ui: '1.9.1', poller: '1.9.0' } };
+		body = render(Layout as never, { props: { data: differ, children } } as never).body;
+		expect(body).toContain('Shop Notify 1.9.1 (web UI), 1.9.0 (poller)');
+		const unknown = { ...base, versions: { ui: '1.9.1', poller: null } };
+		body = render(Layout as never, { props: { data: unknown, children } } as never).body;
+		expect(body).toMatch(/Shop Notify 1\.9\.1\s*<\/footer>/);
 	});
 
 	it('shows only the content to visitors', () => {

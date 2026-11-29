@@ -13,7 +13,7 @@ from typing import TypedDict
 
 from shop_notify import __version__, api
 from shop_notify.config import ApiSettings, NotifySettings, Settings
-from shop_notify.db import ListingStore, SyncResult
+from shop_notify.db import ListingStore, ShopMismatchError, SyncResult
 from shop_notify.etsy import EtsyClient, EtsyError
 from shop_notify.filters import FilterError, Filters
 from shop_notify.filters import split as split_listings
@@ -274,6 +274,8 @@ def select_to_notify(
 ) -> list[Listing]:
     """The queued listings that pass the filters; the others are recorded as filtered."""
     filters = filters or Filters()
+    for item in store.drop_disabled():
+        log.info("Not notified, event disabled: %s (%s)", item.title, item.url)
     pending, filtered = split_listings(filters, store.pending(order))
     store.mark_as_filtered(filtered)
     result.filtered = len(filtered)
@@ -333,7 +335,7 @@ def run_once(
         if pending and first_run and not notify_existing:
             if not store.outbox.schedule.quiet(time.time()):
                 notifier.notify(pending, initial=True)
-            store.mark_as_notified(pending, sent=False)
+            store.record_initial(pending)
             log.info(
                 "First run: %d existing item(s) recorded, "
                 "notifications start with the next new item",
@@ -463,6 +465,10 @@ def run(settings: Settings) -> None:
     ) as client:
         try:
             shop_id = resolve_shop_id(client, settings)
+            try:
+                store.check_shop(shop_id)
+            except ShopMismatchError as e:
+                raise SystemExit(f"{settings.db_path}: {e}") from e
             systemd.ready(f"Watching shop {settings.etsy_shop_name or shop_id}")
             while not stop.is_set():
                 try:

@@ -4,7 +4,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, closing
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -16,12 +16,15 @@ from shop_notify.db import (
     SORTS,
     DatabaseUnavailableError,
     Event,
+    EventSettings,
     ListingStore,
+    ShopMismatchError,
     StoredListing,
     UnknownCursorError,
 )
 from shop_notify.models import Listing, ListingImage, Money
-from tests.helpers import make_listing, sync
+from shop_notify.scheduling import Schedule
+from tests.helpers import deliver, make_listing, sync
 
 HOUR = 3600
 
@@ -51,7 +54,7 @@ def test_new_listings_are_returned_until_notified(store: ListingStore) -> None:
     result = sync(store, items)
     assert ids(result.pending) == [1, 2]
     assert result.new == 2
-    store.mark_as_notified(items)
+    deliver(store, items)
     assert sync(store, items).pending == []
     assert events(store) == [(1, "new"), (2, "new"), (1, "notified"), (2, "notified")]
 
@@ -82,7 +85,7 @@ def test_unnotified_listing_is_tracked_when_disappearing(store: ListingStore) ->
 
 def test_briefly_missing_listing_is_recorded_but_not_notified(store: ListingStore) -> None:
     with at(0):
-        store.mark_as_notified(sync(store, [make_listing(1), make_listing(2)]).pending)
+        deliver(store, sync(store, [make_listing(1), make_listing(2)]).pending)
     with at(HOUR):
         result = sync(store, [make_listing(2)], forget_after=2 * HOUR)
         assert result.missing == 1
@@ -106,7 +109,7 @@ def test_listing_gone_for_longer_is_back_with_last_seen_and_old_price(
     )
     new = old.model_copy(update={"price": Money(amount=1999, divisor=100, currency_code="USD")})
     with at(0):
-        store.mark_as_notified(sync(store, [old]).pending)
+        deliver(store, sync(store, [old]).pending)
     with at(HOUR):
         assert sync(store, [], forget_after=HOUR).missing == 1
     with at(HOUR + 1):
@@ -132,13 +135,13 @@ def test_listing_gone_for_longer_is_back_with_last_seen_and_old_price(
     with at(2 * HOUR + 60):
         [item] = sync(store, [new], forget_after=HOUR).pending
     assert item.back is not None
-    store.mark_as_notified([item])
+    deliver(store, [item])
     assert sync(store, [new]).pending == []
 
 
 def test_back_without_price_change_has_no_previous_price(store: ListingStore) -> None:
     with at(0):
-        store.mark_as_notified(sync(store, [make_listing(1)]).pending)
+        deliver(store, sync(store, [make_listing(1)]).pending)
     with at(10):
         sync(store, [])
     with at(20):
@@ -150,7 +153,7 @@ def test_back_without_price_change_has_no_previous_price(store: ListingStore) ->
 
 
 def test_title_change_is_recorded(store: ListingStore) -> None:
-    store.mark_as_notified(sync(store, [make_listing(1)]).pending)
+    deliver(store, sync(store, [make_listing(1)]).pending)
     sync(store, [make_listing(1, title="SALE")])
 
     [event] = [e for e in store.events(listing_id=1) if e.event == "title_changed"]
@@ -160,7 +163,7 @@ def test_title_change_is_recorded(store: ListingStore) -> None:
 
 def test_incomplete_result_marks_nothing_missing(store: ListingStore) -> None:
     with at(0):
-        store.mark_as_notified(sync(store, [make_listing(1), make_listing(2)]).pending)
+        deliver(store, sync(store, [make_listing(1), make_listing(2)]).pending)
     with at(10 * HOUR):
         result = sync(store, [make_listing(2)], complete=False, forget_after=HOUR)
     assert (result.missing, result.gone) == (0, [])
@@ -168,8 +171,8 @@ def test_incomplete_result_marks_nothing_missing(store: ListingStore) -> None:
 
 
 def test_first_run_items_are_recorded(store: ListingStore) -> None:
-    store.mark_as_notified(sync(store, [make_listing(1)]).pending, sent=False)
-    store.mark_as_notified([make_listing(1)])  # already marked: no new event
+    store.record_initial(sync(store, [make_listing(1)]).pending)
+    store.record_initial([make_listing(1)])  # already recorded: no new event
     assert events(store) == [(1, "new"), (1, "recorded")]
 
 
@@ -282,7 +285,7 @@ def test_filtered_listings_are_rechecked_while_in_the_shop(store: ListingStore) 
     with at(0):
         result = sync(store, [make_listing(1), make_listing(2)])
         store.mark_as_filtered([(result.pending[0], "exclude keyword 'item'")])
-        store.mark_as_notified(result.pending[1:])
+        deliver(store, result.pending[1:])
     with at(10):
         result = sync(store, [make_listing(1), make_listing(2)])
     assert result.pending == []
@@ -293,7 +296,7 @@ def test_filtered_listings_are_rechecked_while_in_the_shop(store: ListingStore) 
     # filtering again adds no event; notifying clears the flag
     store.mark_as_filtered([(make_listing(1), "again")])
     assert len(store.events(listing_id=1)) == 2
-    store.mark_as_notified([make_listing(1)])
+    deliver(store, [make_listing(1)])
     with at(20):
         assert sync(store, [make_listing(1), make_listing(2)]).refilter == []
     assert [e.event for e in store.events(listing_id=1)] == ["new", "filtered", "notified"]
@@ -482,7 +485,7 @@ def test_readers_are_not_blocked_while_the_poller_writes(tmp_path: Path) -> None
 
 def test_listing_state(store: ListingStore) -> None:
     with at(100):
-        store.mark_as_notified(sync(store, [make_listing(1), make_listing(2)]).pending)
+        deliver(store, sync(store, [make_listing(1), make_listing(2)]).pending)
     assert store.listing(3) is None
     listed = store.listing(1)
     assert listed is not None
@@ -518,8 +521,9 @@ def test_listing_state(store: ListingStore) -> None:
 
 def test_events_can_be_filtered_and_paged(store: ListingStore) -> None:
     with at(100):
-        store.mark_as_notified(
-            sync(store, [make_listing(1, "Silver ring"), make_listing(2, "Mug 50%_off")]).pending
+        deliver(
+            store,
+            sync(store, [make_listing(1, "Silver ring"), make_listing(2, "Mug 50%_off")]).pending,
         )
     with at(200):
         store.record_states({1: "sold_out"}, store.sync([make_listing(2, "Mug 50%_off")]))
@@ -592,9 +596,9 @@ def test_migrates_a_database_from_version_1_3(tmp_path: Path) -> None:
 
 def test_listings_by_status_newest_first(store: ListingStore) -> None:
     with at(100):
-        store.mark_as_notified(sync(store, [make_listing(1, "Silver ring")]).pending)
+        deliver(store, sync(store, [make_listing(1, "Silver ring")]).pending)
     with at(200):
-        store.mark_as_notified(sync(store, [make_listing(i) for i in (1, 2, 3, 4)]).pending)
+        deliver(store, sync(store, [make_listing(i) for i in (1, 2, 3, 4)]).pending)
     with at(300):
         result = store.sync([make_listing(1, "Silver ring"), make_listing(2)])
         store.record_states({3: "sold_out"}, result)
@@ -657,7 +661,7 @@ def test_listings_in_every_order(store: ListingStore) -> None:
 def test_listing_counts_with_missing_and_sold_out(store: ListingStore) -> None:
     assert store.listing_counts() == {"listed": 0, "missing": 0, "sold_out": 0, "gone": 0}
     with at(100):
-        store.mark_as_notified(sync(store, [make_listing(1), make_listing(2)]).pending)
+        deliver(store, sync(store, [make_listing(1), make_listing(2)]).pending)
     with at(200):
         store.record_states({1: "sold_out"}, store.sync([]))
     assert store.listing_counts() == {"listed": 0, "missing": 1, "sold_out": 1, "gone": 0}
@@ -692,7 +696,7 @@ def test_images_are_looked_up_once_per_change(store: ListingStore) -> None:
     # a changed listing is looked up again, one that left the shop isn't
     changed = make_listing(1).model_copy(update={"last_modified_timestamp": 1_700_000_100})
     with at(200):
-        store.mark_as_notified(store.pending())
+        deliver(store, store.pending())
         store.sync([changed, make_listing(2)])
     assert store.listings_needing_images(10) == [1]
 
@@ -707,3 +711,161 @@ def test_sync_ignores_duplicate_listings(store: ListingStore) -> None:
     assert events(store) == [(1, "new"), (2, "new"), (1, "title_changed")]
     assert store.listing(1) is not None
     assert store.listing(1).listing.title == "Renamed 1"  # type: ignore[union-attr]
+
+
+def test_refusing_a_newer_database_names_the_backup(tmp_path: Path) -> None:
+    path = tmp_path / "shop-notify.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    with pytest.raises(RuntimeError, match=rf"restore the backup .*\.bak-v{SCHEMA_VERSION}"):
+        ListingStore(path)
+
+
+def test_a_failed_upgrade_is_rolled_back_and_keeps_the_first_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "shop-notify.db"
+    with ListingStore(path) as store:
+        sync(store, [make_listing(1)])
+    with closing(sqlite3.connect(path)) as old, old:
+        for column in ("image_url", "thumbnail_url", "image_checked"):
+            old.execute(f"ALTER TABLE listings DROP COLUMN {column}")
+        old.execute("PRAGMA user_version = 3")
+    backup = tmp_path / "shop-notify.db.bak-v3"
+    backup.write_bytes(b"the original")
+    upgrade = ListingStore._upgrade
+
+    def failing(self: ListingStore, version: int) -> None:
+        upgrade(self, version)  # the columns are added, then it fails
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(ListingStore, "_upgrade", failing)
+    with pytest.raises(RuntimeError, match="disk full"):
+        ListingStore(path)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        columns = {row[1] for row in db.execute("PRAGMA table_info(listings)")}
+        assert "image_url" not in columns
+        assert db.execute("SELECT COUNT(*) FROM listings").fetchone()[0] == 1
+    assert backup.read_bytes() == b"the original"
+
+    monkeypatch.setattr(ListingStore, "_upgrade", upgrade)
+    with ListingStore(path) as store:
+        assert store.listings_needing_images(10) == [1]
+    assert backup.read_bytes() == b"the original"
+
+
+def test_a_current_database_gets_tables_added_without_a_version_bump(tmp_path: Path) -> None:
+    path = tmp_path / "shop-notify.db"
+    ListingStore(path).close()
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DROP TABLE store_metadata")
+        db.execute("DROP TABLE delivery_schedule")
+    with ListingStore(path) as store:
+        store.check_shop(1)
+    with ListingStore(path, readonly=True) as store:
+        assert store.listings() == []
+
+
+def test_the_database_belongs_to_one_shop(tmp_path: Path) -> None:
+    path = tmp_path / "shop-notify.db"
+    with ListingStore(path) as store:
+        store.check_shop(42)
+        store.check_shop(42)
+    with ListingStore(path) as store:
+        store.check_shop(42)
+        with pytest.raises(ShopMismatchError, match=r"shop ID 42.*shop ID 7 - use a new DB_PATH"):
+            store.check_shop(7)
+
+
+def test_never_notified_listing_coming_back_is_new(store: ListingStore) -> None:
+    outbox = store.configure_delivery({"t": ""}, Schedule())
+    with at(0):
+        sync(store, [make_listing(1), make_listing(2)])
+        deliver(store, [make_listing(2)])
+    with at(HOUR):
+        sync(store, [])
+    with at(HOUR + 1):
+        assert ids(sync(store, [], forget_after=HOUR).gone) == [1, 2]
+        assert outbox.ready(HOUR + 1) == {}  # the stale new notice is dropped
+    assert store.pending() == []
+    with at(2 * HOUR):
+        result = sync(store, [make_listing(1), make_listing(2)], forget_after=HOUR)
+    assert result.back == 2
+    assert {item.listing_id: item.kind for item in result.pending} == {1: "new", 2: "back"}
+    [rows] = [outbox.ready(2 * HOUR)["t"]]
+    assert {item.listing_id: item.kind for item in rows} == {1: "new", 2: "back"}
+
+
+def test_disabled_events_are_dropped_from_the_queue(store: ListingStore) -> None:
+    store.events_settings = EventSettings(enabled=frozenset({"new", "low_stock", "price_drop"}))
+    outbox = store.configure_delivery({"t": ""}, Schedule())
+    cheap = make_listing(2).model_copy(
+        update={"price": Money(amount=10, divisor=1, currency_code="EUR")}
+    )
+    deliver(store, sync(store, [make_listing(1), cheap]).pending)
+    low = make_listing(1).model_copy(update={"quantity": 1})
+    cheaper = cheap.model_copy(
+        update={"price": Money(amount=5, divisor=1, currency_code="EUR"), "quantity": 1}
+    )
+    sync(store, [low, cheaper])
+    assert {item.listing_id: item.kind for item in store.pending()} == {
+        1: "low_stock",
+        2: "price_drop",
+    }
+    # listing 2 has a price drop for one target and low stock for another
+    with store._db:
+        store._db.execute(
+            'UPDATE notification_outbox SET notice = \'{"kind": "low_stock", "quantity": 1}\''
+            " WHERE listing_id = 2"
+        )
+        store._db.execute(
+            "INSERT INTO notification_outbox SELECT listing_id, 'u', group_name,"
+            ' \'{"kind": "price_drop"}\', queued + 1, digest_slot, 0'
+            " FROM notification_outbox WHERE listing_id = 2"
+        )
+        store._db.execute(
+            'UPDATE listings SET pending = \'{"kind": "low_stock", "quantity": 1}\''
+            " WHERE listing_id = 2"
+        )
+    store.events_settings = EventSettings(enabled=frozenset({"new", "price_drop"}))
+    assert ids(store.drop_disabled()) == [1]
+    assert {item.listing_id: item.kind for item in store.pending()} == {2: "price_drop"}
+    assert store.drop_disabled() == []
+    assert outbox.ready(time.time()) == {}  # target "u" isn't configured
+
+
+def test_never_notified_listing_coming_back_is_back_without_new_events(
+    store: ListingStore,
+) -> None:
+    store.events_settings = EventSettings(enabled=frozenset({"back"}))
+    outbox = store.configure_delivery({"t": ""}, Schedule())
+    with at(0):
+        sync(store, [make_listing(1)])
+    with at(HOUR + 1):
+        sync(store, [], forget_after=HOUR)
+    with at(2 * HOUR):
+        result = sync(store, [make_listing(1)], forget_after=HOUR)
+    assert [item.kind for item in result.pending] == ["back"]
+    assert [item.kind for item in outbox.ready(2 * HOUR)["t"]] == ["back"]
+
+
+def test_dropping_every_queued_row_of_a_listing_clears_its_pending_notice(
+    store: ListingStore,
+) -> None:
+    outbox = store.configure_delivery({"a": "one", "b": "two"}, Schedule())
+    sync(store, [make_listing(1), make_listing(2)])
+    # Per group: low stock for "one", a price increase for "two"; pending is "new"
+    with store._db:
+        store._db.execute(
+            "UPDATE notification_outbox SET notice = CASE target"
+            ' WHEN \'a\' THEN \'{"kind": "low_stock"}\' ELSE \'{"kind": "price_rise"}\' END'
+            " WHERE listing_id = 1"
+        )
+    assert ids(store.pending()) == [1, 2]
+    assert ids(store.drop_disabled()) == [1]
+    assert ids(store.pending()) == [2]
+    assert {target: ids(items) for target, items in outbox.ready(time.time()).items()} == {
+        "a": [2],
+        "b": [2],
+    }

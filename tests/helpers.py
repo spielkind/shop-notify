@@ -3,6 +3,8 @@ from typing import Any
 
 from shop_notify.db import ListingStore
 from shop_notify.models import Listing
+from shop_notify.outbox import Outbox
+from shop_notify.scheduling import Schedule
 
 
 def make_listing(listing_id: int, title: str = "Item") -> Listing:
@@ -27,3 +29,20 @@ def sync(store: ListingStore, listings: Sequence[Listing], **kwargs: Any) -> Any
     listings = list(listings)
     result = store.sync(listings, **kwargs)
     return Synced(result, store.pending(listings))
+
+
+def deliver(store: ListingStore, listings: Sequence[Listing]) -> None:
+    """Acknowledge the delivery of the queued ``listings`` to every target.
+
+    A store without targets gets a temporary one, like a notifier configured later.
+    """
+    outbox = store.outbox
+    if not outbox.routes:
+        outbox = Outbox(
+            store._db, {"test": ""}, Schedule(), store.events_settings.price_change_percent
+        )
+    store.queue_refiltered(listings)
+    queued = {item.listing_id: item for item in store.pending()}
+    items = [queued[item.listing_id] for item in listings if item.listing_id in queued]
+    for target in outbox.routes:
+        outbox.acknowledge(target, items)

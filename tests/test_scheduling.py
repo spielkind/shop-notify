@@ -16,7 +16,7 @@ from shop_notify import __main__ as cli
 from shop_notify.config import NotifySettings, Settings
 from shop_notify.db import SCHEMA_VERSION, EventSettings, ListingStore
 from shop_notify.etsy import EtsyClient
-from shop_notify.filters import Filters
+from shop_notify.filters import Filters, Rule
 from shop_notify.models import EVENTS, Listing, Money, Notice
 from shop_notify.notifications import (
     AppriseNotifier,
@@ -26,7 +26,7 @@ from shop_notify.notifications import (
 )
 from shop_notify.outbox import Outbox
 from shop_notify.scheduling import Schedule, clock, digest_groups
-from tests.helpers import make_listing
+from tests.helpers import deliver, make_listing
 
 
 @pytest.fixture(autouse=True)
@@ -210,9 +210,10 @@ def test_quiet_immediate_delivery_is_summary_after_restart_with_attachments(
     start = timestamp("2026-10-26T23:00")
     notifier = AppriseNotifier(urls="shoptest://push")
     notifier._targets[0].apprise[0].attachment_support = True
-    with patch("time.time", return_value=start), ListingStore(path) as store:
+    events = EventSettings(enabled=frozenset(EVENTS))
+    with patch("time.time", return_value=start), ListingStore(path, events=events) as store:
         store.sync([priced(30), priced(40, 2)])
-        store.mark_as_notified(store.pending())
+        deliver(store, store.pending())
         outbox = store.configure_delivery(notifier.routes, schedule)
         target = next(iter(notifier.routes))
         assert not outbox.quiet_deferred(target, [])
@@ -235,7 +236,7 @@ def test_quiet_immediate_delivery_is_summary_after_restart_with_attachments(
     notifier._targets[0].apprise[0].attachment_support = True
     with (
         patch("time.time", return_value=timestamp("2026-10-27T08:00")),
-        ListingStore(path) as store,
+        ListingStore(path, events=events) as store,
     ):
         assert (
             cli.run_once(client([priced(30), priced(40, 2)]), store, notifier, 1, schedule=schedule)
@@ -408,7 +409,7 @@ def test_v4_pending_migration_waits_for_real_routes(
     path = tmp_path / "test.db"
     with ListingStore(path) as store:
         store.sync([priced(30), priced(40, 2)])
-        store.mark_as_notified([priced(40, 2)])
+        deliver(store, [priced(40, 2)])
     with closing(sqlite3.connect(path)) as db, db:
         for table in (
             "delivery_groups",
@@ -489,7 +490,7 @@ def test_v4_migration_pending_fanout_no_backfill_and_group_baselines(tmp_path: P
     path = tmp_path / "test.db"
     with ListingStore(path) as store:
         store.sync([priced(30), priced(40, 2)])
-        store.mark_as_notified([priced(40, 2)])
+        deliver(store, [priced(40, 2)])
         # Migration preserves the legacy baseline even when the current price differs.
         store.sync([priced(30), priced(35, 2)])
     with closing(sqlite3.connect(path)) as db, db:
@@ -550,7 +551,7 @@ def test_outbox_reconfiguration_and_new_group(tmp_path: Path) -> None:
     path = tmp_path / "test.db"
     with ListingStore(path) as store:
         store.sync([priced(30)])
-        store.mark_as_notified(store.pending())
+        deliver(store, store.pending())
         outbox = store.configure_delivery({"old": ""}, Schedule())
         with outbox.db:
             outbox.queue(1, [Notice(kind="back")])
@@ -808,3 +809,185 @@ def test_schedule_dst_local_wall_clock() -> None:
     next_day = schedule.next_slot("family", before)
     assert datetime.fromtimestamp(next_day) == datetime(2026, 10, 25, 8)
     assert next_day - before == 25 * 3600
+
+
+def slots(store: ListingStore, group: str) -> tuple[float | None, list[float | None]]:
+    db = store.outbox.db
+    [slot] = db.execute(
+        "SELECT digest_slot FROM delivery_groups WHERE name = ?", (group,)
+    ).fetchone()
+    rows = db.execute("SELECT digest_slot FROM notification_outbox ORDER BY listing_id").fetchall()
+    return slot, [row[0] for row in rows]
+
+
+TUESDAY = timestamp("2026-10-27T07:00")
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        (Schedule(), Schedule({"family": "daily"}), "2026-10-27T08:00"),
+        (Schedule({"family": "daily"}), Schedule({"family": "weekly"}), "2026-11-02T08:00"),
+        (Schedule({"family": "weekly"}), Schedule({"family": "daily"}), "2026-10-27T08:00"),
+        (
+            Schedule({"family": "daily"}),
+            Schedule({"family": "daily"}, time="09:30"),
+            "2026-10-27T09:30",
+        ),
+        (
+            Schedule({"family": "weekly"}),
+            Schedule({"family": "weekly"}, day="wed"),
+            "2026-10-28T08:00",
+        ),
+    ],
+)
+def test_schedule_changes_move_the_digest_slot_of_queued_rows(
+    tmp_path: Path, before: Schedule, after: Schedule, expected: str
+) -> None:
+    path = tmp_path / "test.db"
+    with patch("time.time", return_value=TUESDAY):
+        with ListingStore(path) as store:
+            store.configure_delivery({"a": "family"}, before)
+            store.sync([priced(30)])
+        with ListingStore(path) as store:
+            store.configure_delivery({"a": "family"}, after)
+            assert slots(store, "family") == (timestamp(expected), [timestamp(expected)])
+
+
+def test_a_digest_group_becoming_immediate_is_due_at_once(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    with patch("time.time", return_value=TUESDAY):
+        with ListingStore(path) as store:
+            store.configure_delivery({"a": "family"}, Schedule({"family": "weekly"}))
+            store.sync([priced(30)])
+            assert store.outbox.ready(TUESDAY) == {}
+        with ListingStore(path) as store:
+            outbox = store.configure_delivery({"a": "family"}, Schedule())
+            assert slots(store, "family") == (None, [None])
+            assert [item.listing_id for item in outbox.ready(TUESDAY)["a"]] == [1]
+            assert not outbox.db.execute("SELECT 1 FROM delivery_schedule").fetchall()
+
+
+def test_an_unchanged_schedule_keeps_a_due_slot_and_failed_rows(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    schedule = Schedule({"family": "daily"})
+    with patch("time.time", return_value=TUESDAY), ListingStore(path) as store:
+        store.configure_delivery({"a": "family"}, schedule)
+        store.sync([priced(30)])
+        with store.outbox.db:  # a row of an earlier, failed digest
+            store.outbox.db.execute("UPDATE notification_outbox SET digest_slot = 1")
+    due = timestamp("2026-10-27T08:30")
+    with patch("time.time", return_value=due), ListingStore(path) as store:
+        store.configure_delivery({"a": "family"}, schedule)
+        assert slots(store, "family") == (timestamp("2026-10-27T08:00"), [1])
+    with patch("time.time", return_value=due), ListingStore(path) as store:
+        store.configure_delivery({"a": "family"}, Schedule({"family": "daily"}, time="07:00"))
+        assert slots(store, "family") == (timestamp("2026-10-28T07:00"), [1])
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [("2026-10-27T08:00", "2026-10-27T08:00"), ("2026-11-02T08:00", "2026-10-27T08:00")],
+)
+def test_slots_of_1_9_0_without_a_signature(tmp_path: Path, stored: str, expected: str) -> None:
+    path = tmp_path / "test.db"
+    schedule = Schedule({"family": "daily"})
+    with patch("time.time", return_value=TUESDAY):
+        with ListingStore(path) as store:
+            store.configure_delivery({"a": "family"}, schedule)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DELETE FROM delivery_schedule")
+            db.execute("UPDATE delivery_groups SET digest_slot = ?", (timestamp(stored),))
+        with ListingStore(path) as store:
+            store.configure_delivery({"a": "family"}, schedule)
+            assert slots(store, "family") == (timestamp(expected), [])
+
+
+def test_notices_polled_without_targets_are_delivered_once_there_is_one(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    enabled = AppriseNotifier(urls="shoptest://enabled")
+    with ListingStore(path) as store:
+        cli.run_once(client([priced(30)]), store, enabled, 1, schedule=Schedule())
+    with ListingStore(path) as store:
+        disabled = ConsoleNotifier(first_run_only=True)
+        assert cli.run_once(client([priced(30), priced(40, 2)]), store, disabled, 1) == 0
+        assert [item.listing_id for item in store.pending()] == [2]
+    with ListingStore(path) as store, patch.object(enabled, "deliver", return_value=True) as send:
+        assert cli.run_once(client([priced(30), priced(40, 2)]), store, enabled, 1) == 1
+        assert [item.listing_id for item in send.call_args.args[1]] == [2]
+        assert not store.pending()
+
+
+def test_queued_rows_follow_changed_filters_and_events(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "test.db"
+    notifier = AppriseNotifier(urls="shoptest://x")
+    schedule = Schedule(quiet_hours="22:00-07:00")
+    night = timestamp("2026-10-26T23:00")
+    events = EventSettings(enabled=frozenset(EVENTS))
+    with patch("time.time", return_value=night - 7200), ListingStore(path, events=events) as store:
+        cli.run_once(client([priced(30), priced(40, 2)]), store, notifier, 1, schedule=schedule)
+    reserved = make_listing(3, "Reserved").model_copy(
+        update={"price": Money(amount=50, divisor=1, currency_code="EUR")}
+    )
+    items = [priced(30, quantity=1), priced(40, 2), reserved]
+    with patch("time.time", return_value=night), ListingStore(path, events=events) as store:
+        assert cli.run_once(client(items), store, notifier, 1, schedule=schedule) == 0
+        queued = store.outbox.db.execute("SELECT listing_id FROM notification_outbox").fetchall()
+        assert sorted(queued) == [(1,), (3,)]
+
+    caplog.set_level(logging.INFO)
+    filters = Filters(exclude=(Rule.keyword("reserved"),))
+    with (
+        patch("time.time", return_value=timestamp("2026-10-27T08:00")),
+        ListingStore(path, events=EventSettings(enabled=frozenset({"new"}))) as store,
+        patch.object(notifier, "deliver", return_value=True) as send,
+    ):
+        cli.run_once(client(items), store, notifier, 1, schedule=schedule, filters=filters)
+        send.assert_not_called()
+        assert not store.outbox.db.execute("SELECT 1 FROM notification_outbox").fetchall()
+        assert not store.pending()
+    assert "Not notified, event disabled: Item 1" in caplog.text
+    assert "Filtered (exclude keyword 'reserved'): Reserved 3" in caplog.text
+
+
+def test_removing_a_failing_target_does_not_resend_to_the_others(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    with ListingStore(path) as store:
+        outbox = store.configure_delivery({"a": "", "b": ""}, Schedule())
+        store.sync([priced(30)])
+        outbox.acknowledge("a", outbox.ready(NOW)["a"])  # "b" keeps failing
+        assert [item.listing_id for item in store.pending()] == [1]
+    with ListingStore(path) as store:
+        outbox = store.configure_delivery({"a": ""}, Schedule())
+        assert outbox.ready(NOW) == {}
+        assert not outbox.db.execute("SELECT 1 FROM notification_outbox").fetchall()
+        assert not store.pending()
+
+
+def test_a_notice_whose_targets_were_all_removed_before_delivery_is_requeued(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "test.db"
+    with ListingStore(path) as store:
+        store.configure_delivery({"b": ""}, Schedule())
+        store.sync([priced(30)])
+    with ListingStore(path) as store:
+        outbox = store.configure_delivery({"a": ""}, Schedule())
+        assert [item.listing_id for item in outbox.ready(NOW)["a"]] == [1]
+        assert [item.listing_id for item in store.pending()] == [1]
+
+
+def test_failed_rows_of_a_group_becoming_a_digest_wait_for_its_slot(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    with patch("time.time", return_value=TUESDAY):
+        with ListingStore(path) as store:
+            outbox = store.configure_delivery({"a": "family"}, Schedule())
+            store.sync([priced(30)])
+            assert outbox.ready(TUESDAY)  # due, but its delivery fails
+        with ListingStore(path) as store:
+            outbox = store.configure_delivery({"a": "family"}, Schedule({"family": "daily"}))
+            assert outbox.ready(TUESDAY) == {}
+            eight = timestamp("2026-10-27T08:00")
+            assert [item.listing_id for item in outbox.ready(eight)["a"]] == [1]

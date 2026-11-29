@@ -28,7 +28,7 @@ from shop_notify.notifications import (
 )
 from shop_notify.scheduling import Schedule
 from shop_notify.systemd import SystemdNotifier
-from tests.helpers import make_listing, sync
+from tests.helpers import deliver, make_listing, sync
 
 BASE = "https://openapi.etsy.com/v3/application/"
 
@@ -804,7 +804,7 @@ def history_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     )
     now = time.time()
     with patch("time.time", return_value=now - 3600):
-        store.mark_as_notified(sync(store, [item]).pending)
+        deliver(store, sync(store, [item]).pending)
         store.record_poll(reported=1, received=1, complete=True)
     with patch("time.time", return_value=now - 600):
         store.sync([], complete=True)
@@ -1067,3 +1067,25 @@ def test_recurring_image_lookup_error_is_warned_once(caplog: pytest.LogCaptureFi
     cli.refresh_images(client, store)
     assert len(warnings()) == 2
     store.close()
+
+
+def test_run_refuses_a_database_of_another_shop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, restore_signals: None, restore_logging: None
+) -> None:
+    path = tmp_path / "test.db"
+    with ListingStore(path) as store:
+        store.check_shop(7)
+    for key, value in {
+        "ETSY_API_KEY": "key",
+        "ETSY_SHARED_SECRET": "secret",
+        "ETSY_SHOP_ID": "42",
+        "DB_PATH": str(path),
+        "LOG_FILE": "",
+    }.items():
+        monkeypatch.setenv(key, value)
+    with (
+        patch.object(cli, "run_once") as run_once,
+        pytest.raises(SystemExit, match=r"belongs to shop ID 7.*use a new DB_PATH"),
+    ):
+        cli.main([])
+    run_once.assert_not_called()

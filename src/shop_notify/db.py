@@ -11,7 +11,12 @@ Schema version 5 (see ``docs/architecture.md`` for a diagram):
 - ``polls``: one row per poll, kept for ``poll_history_days``.
 - ``notification_outbox``: the delivery queue, one row per listing and target;
   ``recipient_prices`` holds each group's baseline and
-  ``delivery_groups`` its next digest slot.
+  ``delivery_groups`` its next digest slot, ``delivery_schedule`` the schedule it was
+  computed from.
+- ``store_metadata``: key/value settings of the database, e.g. the ``shop_id`` it belongs to.
+
+``delivery_schedule`` and ``store_metadata`` were added in 1.9.1 without a version bump;
+they are created on start.
 """
 
 import json
@@ -79,6 +84,7 @@ CREATE TABLE IF NOT EXISTS polls (
     error     TEXT
 );
 CREATE INDEX IF NOT EXISTS polls_time ON polls (time);
+CREATE TABLE IF NOT EXISTS store_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
     + OUTBOX_SCHEMA
 )
@@ -128,6 +134,10 @@ class SyncResult:
     refilter: list[Listing] = field(default_factory=list)
     """Listings in the shop that were filtered out before; checked again every poll."""
     filtered: int = 0
+
+
+class ShopMismatchError(Exception):
+    """The database was created for another shop."""
 
 
 class DatabaseUnavailableError(Exception):
@@ -238,6 +248,11 @@ def _stored(row: Sequence[Any]) -> StoredListing:
     )
 
 
+def _statements(script: str) -> list[str]:
+    """The statements of a schema script (it has no semicolons in literals)."""
+    return [statement for statement in script.split(";") if statement.strip()]
+
+
 def _ts(value: int) -> datetime:
     return datetime.fromtimestamp(value, tz=UTC)
 
@@ -312,7 +327,7 @@ class ListingStore:
         # Without routes nothing is delivered: ``pending`` keeps the notices until
         # ``configure_delivery`` sets the targets
         self.outbox = Outbox(self._db, {}, Schedule(), self.events_settings.price_change_percent)
-        self._delivery_configured = False
+        self._outbox_configured = False
 
     def close(self) -> None:
         if not self._readonly:
@@ -340,44 +355,69 @@ class ListingStore:
         if version > SCHEMA_VERSION:
             raise RuntimeError(
                 f"Database {path} has schema version {version}, which is newer than this "
-                f"version of Shop Notify supports ({SCHEMA_VERSION}) - please update"
+                f"version of Shop Notify supports ({SCHEMA_VERSION}) - please update, or "
+                f"restore the backup {path}.bak-v{SCHEMA_VERSION} that the newer version "
+                "made when it upgraded the database"
             )
-        if version == SCHEMA_VERSION:
-            return
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(listings)")}
-        if columns and str(path) != ":memory:":
+        if version < SCHEMA_VERSION and columns and str(path) != ":memory:":
             backup = Path(f"{path}.bak-v{version}")
-            log.info("Upgrading database schema to version %d, backup: %s", SCHEMA_VERSION, backup)
-            # SQLite's backup also copies changes that are still in the write-ahead log
-            with closing(sqlite3.connect(backup)) as copy:
-                self._db.backup(copy)
+            # A failed upgrade is rolled back; its retry keeps the first, original backup
+            if backup.exists():
+                log.info(
+                    "Upgrading database schema to version %d, keeping backup %s",
+                    SCHEMA_VERSION,
+                    backup,
+                )
+            else:
+                log.info(
+                    "Upgrading database schema to version %d, backup: %s", SCHEMA_VERSION, backup
+                )
+                # SQLite's backup also copies changes that are still in the write-ahead log
+                with closing(sqlite3.connect(backup)) as copy:
+                    self._db.backup(copy)
+        # One transaction: an upgrade is complete or not at all (executescript would
+        # commit in between). Tables added without a version bump are created as well.
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            if version < SCHEMA_VERSION:
+                self._upgrade_schema(version, columns)
+            else:
+                for statement in _statements(_SCHEMA):
+                    self._db.execute(statement)
+            self._db.execute("COMMIT")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+
+    def _upgrade_schema(self, version: int, columns: set[str]) -> None:
         legacy = columns == _LEGACY_COLUMNS
-        with self._db:
-            if legacy:
-                self._db.execute("ALTER TABLE listings RENAME TO listings_v0")
-            elif columns:
-                self._upgrade(version)
-            self._db.executescript(_SCHEMA)
-            if legacy:
-                self._db.execute(
-                    """
-                    INSERT INTO listings (listing_id, first_seen, last_seen, notified_date, result)
-                    SELECT listing_id, MIN(request_date, COALESCE(notified_date, request_date)),
-                           request_date, notified_date, result
-                    FROM listings_v0
-                    """
-                )
-                self._db.execute(
-                    """
-                    INSERT INTO listing_events (listing_id, time, event)
-                    SELECT listing_id, first_seen, 'imported' FROM listings
-                    """
-                )
-                self._db.execute(
-                    'UPDATE listings SET pending = \'{"kind": "new"}\' WHERE notified_date IS NULL'
-                )
-                self._db.execute("DROP TABLE listings_v0")
-            self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        if legacy:
+            self._db.execute("ALTER TABLE listings RENAME TO listings_v0")
+        elif columns:
+            self._upgrade(version)
+        for statement in _statements(_SCHEMA):
+            self._db.execute(statement)
+        if legacy:
+            self._db.execute(
+                """
+                INSERT INTO listings (listing_id, first_seen, last_seen, notified_date, result)
+                SELECT listing_id, MIN(request_date, COALESCE(notified_date, request_date)),
+                       request_date, notified_date, result
+                FROM listings_v0
+                """
+            )
+            self._db.execute(
+                """
+                INSERT INTO listing_events (listing_id, time, event)
+                SELECT listing_id, first_seen, 'imported' FROM listings
+                """
+            )
+            self._db.execute(
+                'UPDATE listings SET pending = \'{"kind": "new"}\' WHERE notified_date IS NULL'
+            )
+            self._db.execute("DROP TABLE listings_v0")
+        self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _upgrade(self, version: int) -> None:
         """Upgrade older listing columns; outbox tables are created by the schema."""
@@ -418,8 +458,8 @@ class ListingStore:
 
     def configure_delivery(self, routes: dict[str, str], schedule: Schedule) -> Outbox:
         """Set the delivery targets and schedule, once per store."""
-        if not self._delivery_configured:
-            self._delivery_configured = True
+        if not self._outbox_configured:
+            self._outbox_configured = True
             self.outbox = Outbox(
                 self._db, routes, schedule, self.events_settings.price_change_percent
             )
@@ -456,7 +496,7 @@ class ListingStore:
             for row in self._db.execute(
                 """
                 SELECT listing_id, last_seen, missing_since, gone_since, sold_out_since,
-                       notified_price, pending, result
+                       notified_price, pending, result, notified_date
                 FROM listings
                 """
             )
@@ -564,7 +604,8 @@ class ListingStore:
 
     def _update(self, item: Listing, row: tuple[Any, ...], now: int) -> str | None:
         """Update a known listing; returns "back" or "restocked" if it (re)appeared."""
-        _, last_seen, missing_since, gone_since, sold_out_since, notified, pending, data = row
+        _, last_seen, missing_since, gone_since, sold_out_since, notified, pending, data = row[:8]
+        never_notified = row[8] is None
         old = Listing.model_validate_json(data)
         if old.title != item.title:
             self._event(item.listing_id, now, "title_changed", old=old.title, new=item.title)
@@ -594,6 +635,10 @@ class ListingStore:
         if gone_since is not None:
             appeared = appeared or "back"
             self._event(item.listing_id, now, "back", last_seen=last_seen)
+            # A listing that was never notified (nor recorded) is still new to everyone;
+            # "back" is the fallback if "new" isn't enabled
+            if never_notified:
+                candidates.append(Notice(kind="new", quantity=low))
             candidates.append(
                 Notice(kind="back", last_seen=_ts(last_seen), previous_price=previous, quantity=low)
             )
@@ -721,8 +766,8 @@ class ListingStore:
                     listing_id, pending, [Notice(kind="sold_out", first_seen=_ts(first_seen))]
                 )
 
-    def mark_as_notified(self, listings: Iterable[Listing], *, sent: bool = True) -> None:
-        """Mark listings as notified; ``sent=False`` if they were only recorded."""
+    def record_initial(self, listings: Iterable[Listing]) -> None:
+        """Record the listings found on the first run, without notifying them."""
         now = int(time.time())
         with self._db:
             for item in listings:
@@ -730,18 +775,75 @@ class ListingStore:
                 updated = self._db.execute(
                     """
                     UPDATE listings SET notified_date = ?, filtered = 0, pending = NULL,
-                        notified_price = CASE
-                            WHEN json_extract(result, '$.price') IS NULL THEN notified_price
-                            WHEN json_extract(pending, '$.kind') IN ('price_rise', 'sold_out')
-                                AND notified_price IS NOT NULL THEN notified_price
-                            ELSE json_extract(result, '$.price') END
+                        notified_price = COALESCE(json_extract(result, '$.price'), notified_price)
                     WHERE listing_id = ? AND (pending IS NOT NULL OR filtered = 1)
                     """,
                     (now, item.listing_id),
                 ).rowcount
                 if updated:
-                    details = {"kind": item.kind} if item.kind != "new" else {}
-                    self._event(item.listing_id, now, "notified" if sent else "recorded", **details)
+                    self._event(item.listing_id, now, "recorded")
+
+    def drop_disabled(self) -> list[Listing]:
+        """Drop queued notices of events that are no longer enabled (``NOTIFY_EVENTS``).
+
+        Returns the listings left without any notice, for logging.
+        """
+        enabled = sorted(self.events_settings.enabled)
+        placeholders = ",".join("?" * len(enabled))
+        with self._db:
+            dropped = {
+                row[0]
+                for row in self._db.execute(
+                    f"""DELETE FROM notification_outbox
+                        WHERE json_extract(notice, '$.kind') NOT IN ({placeholders})
+                        RETURNING listing_id""",
+                    enabled,
+                ).fetchall()
+            }
+            # Another enabled notice still queued for a target becomes the pending one
+            rows = self._db.execute(
+                f"""
+                UPDATE listings SET pending = (
+                    SELECT o.notice FROM notification_outbox o
+                    WHERE o.listing_id = listings.listing_id ORDER BY o.queued LIMIT 1)
+                WHERE pending IS NOT NULL
+                    AND json_extract(pending, '$.kind') NOT IN ({placeholders})
+                RETURNING result, pending
+                """,  # only placeholders are interpolated
+                enabled,
+            ).fetchall()
+            gone = {
+                Listing.model_validate_json(result).listing_id: result
+                for result, pending in rows
+                if pending is None
+            }
+            # With targets, a listing without queued rows has nothing left to send, even
+            # if its pending notice is enabled (rows hold the notices per group)
+            if self.outbox.routes:
+                self.outbox.clear_finished()
+                for listing_id in sorted(dropped - gone.keys()):
+                    result, pending = self._db.execute(
+                        "SELECT result, pending FROM listings WHERE listing_id = ?", (listing_id,)
+                    ).fetchone()
+                    if pending is None:
+                        gone[listing_id] = result
+        return [Listing.model_validate_json(result) for result in gone.values()]
+
+    def check_shop(self, shop_id: int) -> None:
+        """Remember the shop of the database; another shop needs another database."""
+        with self._db:
+            self._db.execute(
+                "INSERT OR IGNORE INTO store_metadata VALUES ('shop_id', ?)", (str(shop_id),)
+            )
+            stored = self._db.execute(
+                "SELECT value FROM store_metadata WHERE key = 'shop_id'"
+            ).fetchone()[0]
+        if stored != str(shop_id):
+            raise ShopMismatchError(
+                f"The database belongs to shop ID {stored}, not to the configured shop ID "
+                f"{shop_id} - use a new DB_PATH for another shop (or delete the database "
+                "to start over)"
+            )
 
     def mark_as_filtered(self, listings: Iterable[tuple[Listing, str]]) -> None:
         """Mark pending listings as filtered out, so they are not notified.

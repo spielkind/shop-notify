@@ -1,6 +1,8 @@
 """Local wall-clock schedules. No scheduler process: the poller checks durable slots."""
 
+import json
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -54,6 +56,14 @@ class Schedule:
         if start < end:
             return start <= current < end
         return current >= start or current < end
+
+    def signature(self, group: str) -> str | None:
+        """What a group's digest slots depend on; None for immediate delivery."""
+        cadence = self.groups.get(group)
+        if cadence is None:
+            return None
+        day = self.day if cadence == "weekly" else ""
+        return json.dumps([cadence, self.time, day, list(time.tzname)])
 
     def next_slot(self, group: str, now: float) -> float:
         """Next strictly future slot in the process timezone (including DST)."""

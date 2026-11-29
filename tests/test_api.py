@@ -19,7 +19,7 @@ from shop_notify import __version__, api
 from shop_notify.config import ApiSettings
 from shop_notify.db import SCHEMA_VERSION, ListingStore
 from shop_notify.models import ListingImage, Money
-from tests.helpers import make_listing, sync
+from tests.helpers import deliver, make_listing, sync
 
 SCHEMA_FILE = Path(__file__).parent.parent / "docs" / "schema" / "api.schema.json"
 
@@ -38,7 +38,7 @@ def db(tmp_path: Path) -> Path:
     mug = make_listing(2, "Mug 50%")
     with ListingStore(path) as store:
         with at(1_000):
-            store.mark_as_notified(sync(store, [ring, mug]).pending)
+            deliver(store, sync(store, [ring, mug]).pending)
             store.record_poll(reported=2, received=2, complete=True)
         with at(2_000):
             store.record_states({1: "sold_out"}, store.sync([mug]))

@@ -15,6 +15,13 @@ export const en: Messages = {
 		signedInAs: (user) => `Signed in as ${user}`
 	},
 
+	footer: {
+		versions: (ui, poller) =>
+			poller && poller !== ui
+				? `Shop Notify ${ui} (web UI), ${poller} (poller)`
+				: `Shop Notify ${ui}`
+	},
+
 	login: {
 		title: 'Sign in',
 		username: 'Username',

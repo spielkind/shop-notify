@@ -7,6 +7,7 @@ A small web interface for the history that Shop Notify records: the last poll at
 - **No scripts:** the pages are rendered on the server and contain no JavaScript; the Content-Security-Policy forbids scripts altogether.
 - **Pictures from Etsy:** the browser loads the listing pictures directly from Etsy's image servers (`i.etsystatic.com`, without a referrer) – the only other site the pages contact. The poller looks up the picture of new and changed listings; for a shop it sees for the first time, they appear within a few polls.
 - **Separated:** the UI runs in its own container and reads the history through the [read-only API](api.md), which only it can reach; it never opens the poller's database. Accounts and sessions are kept in the UI's own database.
+- **Version:** the footer shows the deployed version to signed-in users – also the poller's, if it differs (e.g. while only one container was updated).
 
 ```
 Browser ──HTTPS──▶ Caddy, nginx or Apache ──▶ UI ──▶ API (read-only) ──▶ shop-notify.db
