@@ -172,7 +172,7 @@ All times are Unix timestamps (UTC). Events:
 |---|---|---|
 | `new` | first seen | price and Etsy's timestamps: `created`, `renewed`, `active_since`, `modified` |
 | `imported` | taken over from a database of version 1.0 | – |
-| `notified` / `recorded` | target accepted notification / only recorded (first run) | `kind`, `group` when notified (before 1.9 also `kind` only); recorded: `kind` unless `new` |
+| `notified` / `recorded` | target accepted notification / only recorded (first run) | `kind`, `group` when notified (before 1.9 also `kind` only); recorded: – (before 1.9.1 `kind` unless `new`) |
 | `missing` | came back within `FORGET_AFTER_HOURS` | `since` (last seen), `seconds` missing |
 | `gone` | missing for longer than `FORGET_AFTER_HOURS` | – |
 | `filtered` | held back by the filters | `reason`, e.g. `exclude regex '^reserved\b'` |
@@ -184,7 +184,8 @@ All times are Unix timestamps (UTC). Events:
 
 **Migrations:** the schema version is stored in `PRAGMA user_version`. On startup an older
 database is upgraded automatically after a backup copy (`<DB_PATH>.bak-v<version>`) was
-made; a database of a newer version is refused. Version 1 (Shop Notify 1.1) replaced the
+made, in one transaction (a failed upgrade is rolled back; an existing backup is kept); a
+database of a newer version is refused (see [backup.md](backup.md)). Version 1 (Shop Notify 1.1) replaced the
 table of 1.0 (`listing_id`, `request_date`, `notified_date`, `result`); version 2
 (Shop Notify 1.2) added the `filtered` columns; version 3 (Shop Notify 1.3) replaced
 `back` with the notification queue `pending` and added `sold_out_since`, `notified_price`
@@ -192,7 +193,11 @@ and the poll counts `restocked` and `sold_out`; version 4 (Shop Notify 1.6) adde
 images `image_url`, `thumbnail_url` and `image_checked`; version 5 (Shop Notify 1.8)
 added `notification_outbox`, `recipient_prices`, `delivery_groups` and the one-time
 fanout marker in `delivery_metadata`. Since 1.9 the outbox is the only delivery queue;
-`listings.pending` remains the filter stage and the API's pending summary.
+`listings.pending` remains the filter stage and the API's pending summary; notices
+waiting without any outbox row (polled while no target was configured) are queued as soon
+as a target exists. 1.9.1 added, without a version bump, `delivery_schedule` (the schedule
+each group's digest slot was computed from, so that changes reschedule it) and
+`store_metadata` (the `shop_id` the database belongs to); both are created on start.
 
 ## External interfaces and trust boundaries
 

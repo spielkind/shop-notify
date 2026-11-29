@@ -8,6 +8,50 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-11-29
+
+### Added
+- Web UI: the footer shows the deployed version to signed-in users (and the poller's,
+  if it differs)
+
+### Fixed
+- A delivery group that became a digest group (`NOTIFY_DIGEST`) now gets a digest slot
+  instead of staying immediate; a changed cadence, `NOTIFY_DIGEST_TIME`,
+  `NOTIFY_DIGEST_DAY` or time zone reschedules the next digest at startup (queued rows
+  move along), and a group that is no longer a digest group delivers its queued rows at
+  once
+- Plain-text summaries and digests list at most 10 items plus "… and N more" (German
+  "… und N weitere"), so that Telegram and similar services don't reject them and the
+  delivery isn't retried forever; e-mails still list all items
+- Notifications queued while no target was configured are delivered once a target
+  exists, also after the outbox was initialised
+- Queued notifications respect later changes: events no longer in `NOTIFY_EVENTS` are
+  dropped (logged as "Not notified, event disabled"), and listings that no longer pass
+  the filters are recorded as filtered
+- A database upgrade runs in a single transaction: a failed upgrade leaves the database
+  at its old version, and a retry keeps the first (original) `.bak-v<N>` backup
+- A database is bound to its shop: starting with another shop ID stops with an error
+  asking for a new `DB_PATH` (a renamed shop keeps its ID)
+- A listing that was never notified and comes back after being gone is notified as new
+  instead of "back in the shop"
+
+### Changed
+- The error for a database of a newer version names the backup `<DB_PATH>.bak-v<N>` to
+  restore for the older version
+
+### Docs
+- New [Updating, backup and restore](docs/backup.md): updates, consistent backups with
+  `sqlite3 … ".backup …"`, restore, the `.bak-v<N>` files, what "unhealthy" can mean and
+  how clock jumps shift quiet hours and digests
+- Notifications: the summary limit and Apprise's `?overflow=split` / `?overflow=truncate`
+  for services with lower limits (Discord)
+
+### Internal
+- `ListingStore.mark_as_notified` is now `record_initial` (first-run recording only);
+  tests deliver through the outbox
+- New tables `delivery_schedule` and `store_metadata`, created on start without a
+  schema version bump (still version 5)
+
 ## [1.9.0] - 2026-11-29
 
 ### Changed
@@ -368,7 +412,8 @@ until it has been verified against the real Etsy API with an approved key.
 
 Original version for the Etsy API v2 (never tagged).
 
-[Unreleased]: https://github.com/spielkind/shop-notify/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/spielkind/shop-notify/compare/v1.9.1...HEAD
+[1.9.1]: https://github.com/spielkind/shop-notify/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/spielkind/shop-notify/compare/v1.8.2...v1.9.0
 [1.8.2]: https://github.com/spielkind/shop-notify/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/spielkind/shop-notify/compare/v1.8.0...v1.8.1

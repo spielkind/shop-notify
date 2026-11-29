@@ -117,7 +117,7 @@ cd /opt/shop-notify && sudo -u shop-notify .venv/bin/shop-notify test-notify   #
 The subject starts with `[Test]`. Use `--url` to try a single Apprise URL before adding it to the configuration, e.g. `shop-notify test-notify --url "ntfys://ntfy.sh/your-topic"`. The exit code is `0` if all targets succeeded, `1` if any failed and `2` for configuration errors.
 
 ## Message templates
-E-mails are sent as HTML with the item's main image, title, price and date; push and chat services get one message per item (`item_subject.txt.j2`, `item_body.txt.j2`) or the compact plain-text summary shown above (`subject.txt.j2`, `body.txt.j2`).
+E-mails are sent as HTML with the item's main image, title, price and date; push and chat services get one message per item (`item_subject.txt.j2`, `item_body.txt.j2`) or the compact plain-text summary shown above (`subject.txt.j2`, `body.txt.j2`). A plain-text summary lists at most 10 items followed by "… and N more" (`body.txt.j2` gets the first 10 as `listings` and the rest as the number `more`), so it stays within the limits of chat services (Telegram: 4096 characters); e-mails list all items. Services with a lower limit, such as Discord (2000 characters), may still reject long summaries: add Apprise's `overflow` parameter to the URL – `?overflow=split` sends several messages, `?overflow=truncate` cuts the text, e.g. `discord://webhook_id/webhook_token?overflow=split`.
 
 The built-in messages are available in English and German (`NOTIFY_LANGUAGE=de`); dates and prices are formatted accordingly, e.g. `Oct 14, 2026, 19:46` / `€24.50` or `14.10.2026, 19:46 Uhr` / `24,50 €`.
 

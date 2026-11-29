@@ -23,6 +23,9 @@ TEMPLATE_NAMES = (
 )
 # Telegram albums hold at most 10 photos
 MAX_SUMMARY_IMAGES = 10
+# Items in a plain-text summary, so that it fits chat limits (Telegram 4096 characters);
+# the rest is counted as "… and N more". E-mails (HTML) list all items.
+MAX_SUMMARY_ITEMS = 10
 
 
 class Notifier(Protocol):
@@ -32,7 +35,10 @@ class Notifier(Protocol):
         ...
 
     def notify(self, listings: Sequence[Listing], *, initial: bool = False) -> None:
-        """Send ``listings``; ``initial`` marks the existing items found on the first run."""
+        """Show the existing items found on the first run (``initial``).
+
+        Only the console prints them; all other notifications go through ``deliver``.
+        """
         ...
 
     @property
@@ -357,7 +363,13 @@ class MessageRenderer:
         )
         return Message(
             subject=subject,
-            text=self._env.get_template("body.txt.j2").render(context).strip(),
+            text=self._env.get_template("body.txt.j2")
+            .render(
+                context,
+                listings=listings[:MAX_SUMMARY_ITEMS],
+                more=max(len(listings) - MAX_SUMMARY_ITEMS, 0),
+            )
+            .strip(),
             html=self._env.get_template("body.html.j2").render(context, subject=subject),
             items=items,
         )

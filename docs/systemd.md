@@ -46,6 +46,8 @@ sudo env "PATH=$PATH" UV_PYTHON_INSTALL_DIR=/opt/shop-notify/.python uv sync --l
 sudo systemctl restart shop-notify
 ```
 
+Database upgrades, backups and restoring an older version: [Updating, backup and restore](backup.md).
+
 
 ## Status and logs
 

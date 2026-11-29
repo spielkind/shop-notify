@@ -20,7 +20,7 @@ docker compose up -d
 - Set `TZ=Europe/Berlin` (or your time zone) in `.env` – the container runs in UTC otherwise. [Quiet hours and digests](notifications.md#quiet-hours-and-recipient-digests) also use this time zone; the poller logs the effective zone at startup.
 - Database and heartbeat live in `./data`. The container runs as UID 1000, so `data/` must be writable for that user – on a Raspberry Pi the default user already has UID 1000.
 - Logs: `docker compose logs -f` · Status: `docker compose ps` shows `healthy`/`unhealthy`
-- Update: `docker compose pull && docker compose up -d` · Build locally: `docker compose up -d --build`
+- Update: `docker compose pull && docker compose up -d` · Build locally: `docker compose up -d --build` · Backup and restore: [Updating, backup and restore](backup.md)
 - Docker restarts a crashed container (`restart: unless-stopped`), but not an unhealthy one.
 - `compose.yaml` runs the container hardened: read-only root filesystem (only `./data` and a small `/tmp` tmpfs are writable), all Linux capabilities dropped, no privilege escalation, and memory/CPU/PID limits. The image already runs as a non-root user.
 - The optional [read-only API](api.md) of the history runs as a second container from the same image: `docker compose --profile api up -d`. It reads `./data`, gets no `.env`, publishes no port and is only on an internal network.

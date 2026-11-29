@@ -13,6 +13,7 @@ ROOT = Path(__file__).parent.parent
 UI = ROOT / "ui"
 TYPES = (UI / "src" / "lib" / "i18n" / "types.ts").read_text(encoding="utf-8")
 DB = (ROOT / "src" / "shop_notify" / "db.py").read_text(encoding="utf-8")
+OUTBOX = (ROOT / "src" / "shop_notify" / "outbox.py").read_text(encoding="utf-8")
 
 
 def _ui_list(name: str) -> set[str]:
@@ -23,11 +24,11 @@ def _ui_list(name: str) -> set[str]:
 
 
 def _recorded_events() -> set[str]:
-    """The event names db.py writes into listing_events."""
+    """The event names db.py and outbox.py write into listing_events."""
     literal = set(re.findall(r'self\._event\(\s*[^,]+,\s*[^,]+,\s*"([a-z_]+)"', DB, re.S))
-    conditional = set(re.findall(r'"([a-z_]+)" if sent else "([a-z_]+)"', DB)[0])
+    delivered = set(re.findall(r"VALUES \(\?, \?, '([a-z_]+)', json_object", OUTBOX))
     imported = set(re.findall(r"SELECT listing_id, first_seen, '([a-z_]+)' FROM listings", DB))
-    return literal | conditional | imported | set(_MISSING_STATES)
+    return literal | delivered | imported | set(_MISSING_STATES)
 
 
 def test_the_ui_names_every_recorded_event() -> None:

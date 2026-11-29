@@ -21,7 +21,7 @@ from shop_notify.db import SCHEMA_VERSION, EventSettings, ListingStore, SyncResu
 from shop_notify.etsy import EtsyClient, EtsyError
 from shop_notify.models import EVENTS, Listing, Money, Notice
 from shop_notify.notifications import MessageRenderer, format_duration, summarize
-from tests.helpers import make_listing, sync
+from tests.helpers import deliver, make_listing, sync
 from tests.test_main import RecordingNotifier
 
 BASE = "https://openapi.etsy.com/v3/application/"
@@ -57,7 +57,7 @@ def store() -> Iterator[ListingStore]:
 
 def notify_all(store: ListingStore, listings: list[Listing], **kwargs: Any) -> list[Listing]:
     pending: list[Listing] = sync(store, listings, **kwargs).pending
-    store.mark_as_notified(pending)
+    deliver(store, pending)
     return pending
 
 
@@ -82,7 +82,7 @@ def test_sold_out_and_restocked(store: ListingStore) -> None:
     assert sold.kind == "sold_out"
     assert sold.event is not None and sold.event.first_seen is not None
     with at(30):
-        store.mark_as_notified([sold])
+        deliver(store, [sold])
 
     # back in stock long before the grace period ends: notified immediately
     with at(HOUR):
@@ -104,7 +104,7 @@ def test_sold_out_and_restocked(store: ListingStore) -> None:
         "restocked",
         "low_stock",
     ]
-    assert store.events(listing_id=1)[3].details == {"kind": "sold_out"}
+    assert store.events(listing_id=1)[3].details == {"kind": "sold_out", "group": ""}
 
 
 def test_restocked_after_the_grace_period_beats_back(store: ListingStore) -> None:
@@ -113,7 +113,7 @@ def test_restocked_after_the_grace_period_beats_back(store: ListingStore) -> Non
     with at(10):
         result = store.sync([], forget_after=60)
         store.record_states({1: "sold_out"}, result)
-        store.mark_as_notified(store.pending())
+        deliver(store, store.pending())
     with at(100):
         assert len(store.sync([], forget_after=60).gone) == 1
     with at(200):

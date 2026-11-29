@@ -9,6 +9,7 @@ detail.
 - [Running with Docker](docker.md) – images, tags, Compose and updates
 - [Running as a systemd service](systemd.md) – the alternative to Docker, e.g. on
   Raspberry Pi OS
+- [Updating, backup and restore](backup.md) – database upgrades, backups and moving back
 
 ## Using
 

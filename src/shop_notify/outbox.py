@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
     PRIMARY KEY (listing_id, target)
 );
 CREATE TABLE IF NOT EXISTS delivery_metadata (key TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS delivery_schedule (
+    group_name TEXT PRIMARY KEY,
+    signature TEXT NOT NULL
+);
 """
 
 
@@ -46,28 +50,63 @@ class Outbox:
         self.db = db
         self.routes = routes
         self.schedule = schedule
-        # No delivery routes (including a first-run-only console) must not consume
-        # the legacy pending migration or discard deliveries while disabled.
+        # Without delivery routes (including a first-run-only console) the notices
+        # stay in ``listings.pending``; they are queued once a route exists.
         if not routes:
             return
         now = time.time()
         with db:
             for group in set(routes.values()):
-                slot = schedule.next_slot(group, now) if group in schedule.groups else None
-                db.execute("INSERT OR IGNORE INTO delivery_groups VALUES (?, ?)", (group, slot))
+                self._schedule_group(group, now)
                 self._baselines(group)
             # Removed/reassigned targets must not hold the queue open forever. A change
             # of credentials changes the hashed identity; it never exposes a URL in SQLite.
             for target, group in db.execute("SELECT target, group_name FROM notification_outbox"):
                 if routes.get(target) != group:
                     db.execute("DELETE FROM notification_outbox WHERE target = ?", (target,))
-            migrated = db.execute("SELECT 1 FROM delivery_metadata WHERE key = 'initialized'")
-            if migrated.fetchone() is None:
-                for listing_id, notice in db.execute(
-                    "SELECT listing_id, pending FROM listings WHERE pending IS NOT NULL"
-                ).fetchall():
-                    self.queue(listing_id, [Notice.model_validate_json(notice)])
-                db.execute("INSERT INTO delivery_metadata VALUES ('initialized')")
+            # Notices waiting without any queued delivery: from before the outbox
+            # existed, polled while no target was configured, or whose targets were
+            # all removed. Listings delivered to some target are never queued again.
+            for listing_id, notice in db.execute(
+                """SELECT listing_id, pending FROM listings WHERE pending IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM notification_outbox o
+                                   WHERE o.listing_id = listings.listing_id)"""
+            ).fetchall():
+                self.queue(listing_id, [Notice.model_validate_json(notice)])
+            db.execute("INSERT OR IGNORE INTO delivery_metadata VALUES ('initialized')")
+
+    def _schedule_group(self, group: str, now: float) -> None:
+        """Bring the group's digest slot in line with the current schedule."""
+        signature = self.schedule.signature(group)
+        stored = self.db.execute(
+            """SELECT g.digest_slot, s.signature FROM delivery_groups g
+               LEFT JOIN delivery_schedule s ON s.group_name = g.name WHERE g.name = ?""",
+            (group,),
+        ).fetchone()
+        old_slot, old_signature = stored if stored else (None, None)
+        if signature is None:
+            slot = None
+            # Queued digest rows of a group that became immediate are due now
+            self.db.execute(
+                "UPDATE notification_outbox SET digest_slot = NULL WHERE group_name = ?", (group,)
+            )
+            self.db.execute("DELETE FROM delivery_schedule WHERE group_name = ?", (group,))
+        else:
+            slot = self.schedule.next_slot(group, now)
+            # Keep a slot of an unchanged schedule (also a due one); databases of 1.9.0
+            # have no signature yet: then only a slot later than the next one moves.
+            unchanged = old_signature == signature or bool(stored and old_signature is None)
+            if unchanged and old_slot is not None and old_slot <= slot:
+                slot = old_slot
+            self.db.execute(
+                "UPDATE notification_outbox SET digest_slot = ? "
+                "WHERE group_name = ? AND digest_slot IS ?",
+                (slot, group, old_slot),
+            )
+            self.db.execute(
+                "INSERT OR REPLACE INTO delivery_schedule VALUES (?, ?)", (group, signature)
+            )
+        self.db.execute("INSERT OR REPLACE INTO delivery_groups VALUES (?, ?)", (group, slot))
 
     def _baselines(self, group: str, listing_id: int | None = None) -> None:
         # Only the one-time migration inherits legacy lowest prices. Later groups

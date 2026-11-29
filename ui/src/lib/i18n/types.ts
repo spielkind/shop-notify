@@ -18,6 +18,10 @@ export interface Messages {
 		signedInAs: (user: string) => string;
 	};
 
+	footer: {
+		versions: (ui: string, poller: string | null) => string;
+	};
+
 	login: {
 		title: string;
 		username: string;

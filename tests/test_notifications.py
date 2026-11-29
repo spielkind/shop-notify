@@ -9,6 +9,7 @@ import pytest
 
 from shop_notify.models import Listing, Money, Notice
 from shop_notify.notifications import (
+    MAX_SUMMARY_ITEMS,
     AppriseNotifier,
     ConsoleNotifier,
     MessageRenderer,
@@ -433,3 +434,23 @@ def test_custom_template_overrides_language_template(tmp_path: Path) -> None:
 
     assert message.subject == "Eigener Betreff"
     assert "12,50 €" in message.text
+
+
+@pytest.mark.parametrize(
+    ("language", "more"), [("en", "… and 190 more"), ("de", "… und 190 weitere")]
+)
+def test_long_summaries_are_limited_but_emails_list_everything(language: str, more: str) -> None:
+    listings = [
+        _rich_listing(i, title="A rather long title of a handmade item " * 3) for i in range(200)
+    ]
+    message = MessageRenderer(language=language).render(listings)
+    assert len(message.text) < 4096
+    assert message.text.endswith(more)
+    assert message.text.count("https://") == MAX_SUMMARY_ITEMS
+    assert message.html.count("A rather long title") >= 200
+    assert len(message.items) == 200
+
+
+def test_short_summaries_have_no_remainder() -> None:
+    message = MessageRenderer().render([_rich_listing(i) for i in range(MAX_SUMMARY_ITEMS)])
+    assert "more" not in message.text

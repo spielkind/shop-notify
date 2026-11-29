@@ -232,7 +232,7 @@ The history can also be viewed in an optional **web UI** with sign-in, over HTTP
 It is also available as JSON from an optional, read-only API (`shop-notify api`, or `docker compose --profile api up -d`). **→ [Read-only API](https://github.com/spielkind/shop-notify/blob/main/docs/api.md)**
 
 ### Health check
-After every successful poll Shop Notify touches a heartbeat file. `shop-notify healthcheck` exits with `0` if the last successful poll is younger than `2 × POLL_INTERVAL + 60 s`, otherwise with `1` – e.g. when Etsy rejects the API key or the network is down. Docker uses it for its health status; manually:
+After every successful poll Shop Notify touches a heartbeat file. `shop-notify healthcheck` exits with `0` if the last successful poll is younger than `2 × POLL_INTERVAL + 60 s`, otherwise with `1` – e.g. when Etsy is unreachable, rejects the API key or the network is down. Docker uses it for its health status; manually:
 
 ```sh
 shop-notify healthcheck                              # local
