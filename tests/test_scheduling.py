@@ -977,3 +977,17 @@ def test_a_notice_whose_targets_were_all_removed_before_delivery_is_requeued(
         outbox = store.configure_delivery({"a": ""}, Schedule())
         assert [item.listing_id for item in outbox.ready(NOW)["a"]] == [1]
         assert [item.listing_id for item in store.pending()] == [1]
+
+
+def test_failed_rows_of_a_group_becoming_a_digest_wait_for_its_slot(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    with patch("time.time", return_value=TUESDAY):
+        with ListingStore(path) as store:
+            outbox = store.configure_delivery({"a": "family"}, Schedule())
+            store.sync([priced(30)])
+            assert outbox.ready(TUESDAY)  # due, but its delivery fails
+        with ListingStore(path) as store:
+            outbox = store.configure_delivery({"a": "family"}, Schedule({"family": "daily"}))
+            assert outbox.ready(TUESDAY) == {}
+            eight = timestamp("2026-10-27T08:00")
+            assert [item.listing_id for item in outbox.ready(eight)["a"]] == [1]

@@ -635,13 +635,12 @@ class ListingStore:
         if gone_since is not None:
             appeared = appeared or "back"
             self._event(item.listing_id, now, "back", last_seen=last_seen)
-            # A listing that was never notified (nor recorded) is still new to everyone
+            # A listing that was never notified (nor recorded) is still new to everyone;
+            # "back" is the fallback if "new" isn't enabled
+            if never_notified:
+                candidates.append(Notice(kind="new", quantity=low))
             candidates.append(
-                Notice(kind="new", quantity=low)
-                if never_notified
-                else Notice(
-                    kind="back", last_seen=_ts(last_seen), previous_price=previous, quantity=low
-                )
+                Notice(kind="back", last_seen=_ts(last_seen), previous_price=previous, quantity=low)
             )
         elif missing_since is not None and sold_out_since is None:
             self._event(item.listing_id, now, "missing", since=last_seen, seconds=now - last_seen)
@@ -792,11 +791,15 @@ class ListingStore:
         enabled = sorted(self.events_settings.enabled)
         placeholders = ",".join("?" * len(enabled))
         with self._db:
-            self._db.execute(
-                f"""DELETE FROM notification_outbox
-                    WHERE json_extract(notice, '$.kind') NOT IN ({placeholders})""",
-                enabled,
-            )
+            dropped = {
+                row[0]
+                for row in self._db.execute(
+                    f"""DELETE FROM notification_outbox
+                        WHERE json_extract(notice, '$.kind') NOT IN ({placeholders})
+                        RETURNING listing_id""",
+                    enabled,
+                ).fetchall()
+            }
             # Another enabled notice still queued for a target becomes the pending one
             rows = self._db.execute(
                 f"""
@@ -809,7 +812,22 @@ class ListingStore:
                 """,  # only placeholders are interpolated
                 enabled,
             ).fetchall()
-        return [Listing.model_validate_json(result) for result, pending in rows if pending is None]
+            gone = {
+                Listing.model_validate_json(result).listing_id: result
+                for result, pending in rows
+                if pending is None
+            }
+            # With targets, a listing without queued rows has nothing left to send, even
+            # if its pending notice is enabled (rows hold the notices per group)
+            if self.outbox.routes:
+                self.outbox.clear_finished()
+                for listing_id in sorted(dropped - gone.keys()):
+                    result, pending = self._db.execute(
+                        "SELECT result, pending FROM listings WHERE listing_id = ?", (listing_id,)
+                    ).fetchone()
+                    if pending is None:
+                        gone[listing_id] = result
+        return [Listing.model_validate_json(result) for result in gone.values()]
 
     def check_shop(self, shop_id: int) -> None:
         """Remember the shop of the database; another shop needs another database."""

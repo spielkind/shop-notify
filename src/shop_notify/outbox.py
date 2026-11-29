@@ -92,7 +92,7 @@ class Outbox:
             ).fetchall():
                 if listing_id not in delivered:
                     self.queue(listing_id, [Notice.model_validate_json(notice)])
-            self._clear_finished()
+            self.clear_finished()
             db.execute("INSERT OR IGNORE INTO delivery_metadata VALUES ('initialized')")
 
     def _schedule_group(self, group: str, now: float) -> None:
@@ -230,7 +230,7 @@ class Outbox:
                          WHERE l.listing_id = o.listing_id
                            AND (l.gone_since IS NOT NULL OR l.sold_out_since IS NOT NULL))"""
             )
-            self._clear_finished()
+            self.clear_finished()
         if self.schedule.quiet(now):
             with self.db:
                 self.db.execute("UPDATE notification_outbox SET quiet_deferred = 1")
@@ -251,7 +251,7 @@ class Outbox:
                         "DELETE FROM notification_outbox WHERE listing_id = ? AND target = ?",
                         (item.listing_id, target),
                     )
-                    self._clear_finished()
+                    self.clear_finished()
                 continue
             # Quantity and listing data are current, not a snapshot of the enqueue poll.
             if item.event.quantity is not None:
@@ -315,7 +315,7 @@ class Outbox:
                        VALUES (?, ?, 'notified', json_object('kind', ?, 'group', ?))""",
                     (item.listing_id, int(time.time()), item.kind, group),
                 )
-            self._clear_finished()
+            self.clear_finished()
 
     def _acknowledge_price(self, group: str, item: Listing) -> None:
         price, known = self.db.execute(
@@ -357,7 +357,7 @@ class Outbox:
                     (self.schedule.next_slot(group, now), group, now),
                 )
 
-    def _clear_finished(self) -> None:
+    def clear_finished(self) -> None:
         self.db.execute(
             """UPDATE listings SET pending = NULL, filtered = 0
                WHERE pending IS NOT NULL AND NOT EXISTS

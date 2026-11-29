@@ -833,3 +833,39 @@ def test_disabled_events_are_dropped_from_the_queue(store: ListingStore) -> None
     assert {item.listing_id: item.kind for item in store.pending()} == {2: "price_drop"}
     assert store.drop_disabled() == []
     assert outbox.ready(time.time()) == {}  # target "u" isn't configured
+
+
+def test_never_notified_listing_coming_back_is_back_without_new_events(
+    store: ListingStore,
+) -> None:
+    store.events_settings = EventSettings(enabled=frozenset({"back"}))
+    outbox = store.configure_delivery({"t": ""}, Schedule())
+    with at(0):
+        sync(store, [make_listing(1)])
+    with at(HOUR + 1):
+        sync(store, [], forget_after=HOUR)
+    with at(2 * HOUR):
+        result = sync(store, [make_listing(1)], forget_after=HOUR)
+    assert [item.kind for item in result.pending] == ["back"]
+    assert [item.kind for item in outbox.ready(2 * HOUR)["t"]] == ["back"]
+
+
+def test_dropping_every_queued_row_of_a_listing_clears_its_pending_notice(
+    store: ListingStore,
+) -> None:
+    outbox = store.configure_delivery({"a": "one", "b": "two"}, Schedule())
+    sync(store, [make_listing(1), make_listing(2)])
+    # Per group: low stock for "one", a price increase for "two"; pending is "new"
+    with store._db:
+        store._db.execute(
+            "UPDATE notification_outbox SET notice = CASE target"
+            ' WHEN \'a\' THEN \'{"kind": "low_stock"}\' ELSE \'{"kind": "price_rise"}\' END'
+            " WHERE listing_id = 1"
+        )
+    assert ids(store.pending()) == [1, 2]
+    assert ids(store.drop_disabled()) == [1]
+    assert ids(store.pending()) == [2]
+    assert {target: ids(items) for target, items in outbox.ready(time.time()).items()} == {
+        "a": [2],
+        "b": [2],
+    }

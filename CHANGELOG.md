@@ -18,8 +18,8 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 - A delivery group that became a digest group (`NOTIFY_DIGEST`) now gets a digest slot
   instead of staying immediate; a changed cadence, `NOTIFY_DIGEST_TIME`,
   `NOTIFY_DIGEST_DAY` or time zone reschedules the next digest at startup (queued rows
-  move along), and a group that is no longer a digest group delivers its queued rows at
-  once
+  move along, also failed ones waiting for a retry), and a group that is no longer a
+  digest group delivers its queued rows at once
 - Plain-text summaries and digests list at most 10 items plus "… and N more" (German
   "… und N weitere"), so that Telegram and similar services don't reject them and the
   delivery isn't retried forever; e-mails still list all items
@@ -28,14 +28,15 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
   were all removed before any delivery); removing a failing target never sends a
   notification again to the targets that already got it
 - Queued notifications respect later changes: events no longer in `NOTIFY_EVENTS` are
-  dropped (logged as "Not notified, event disabled"), and listings that no longer pass
+  dropped (logged as "Not notified, event disabled"; nothing is sent once no target has
+  an enabled notice left), and listings that no longer pass
   the filters are recorded as filtered
 - A database upgrade runs in a single transaction: a failed upgrade leaves the database
   at its old version, and a retry keeps the first (original) `.bak-v<N>` backup
 - A database is bound to its shop: starting with another shop ID stops with an error
   asking for a new `DB_PATH` (a renamed shop keeps its ID)
 - A listing that was never notified and comes back after being gone is notified as new
-  instead of "back in the shop"
+  instead of "back in the shop" (still as "back" if `new` isn't in `NOTIFY_EVENTS`)
 
 ### Changed
 - The error for a database of a newer version names the backup `<DB_PATH>.bak-v<N>` to

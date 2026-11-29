@@ -59,7 +59,8 @@ urls:
   on the first successful poll after quiet hours, not the next day's slot.
 - Slots and pending deliveries survive restarts. A new group starts at its next
   scheduled slot; empty digests are not sent. Downtime produces one current
-  summary, not one message for every missed day/week. Failed digest targets retry
+  summary, not one message for every missed day/week. When a group becomes a digest group, its queued deliveries (also failed ones
+  waiting for a retry) wait for its next digest; when it stops being one, they are due at once. Failed digest targets retry
   on subsequent eligible polls without waiting another day/week. New arrivals
   after that digest attempt belong to the next slot, not extra summaries for
   targets that already succeeded.
