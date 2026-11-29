@@ -13,13 +13,12 @@ exclude = [
   '^https://api\.telegram\.org/bot',
   '^https://t\.me/<',
   '^https?://(localhost|127\.0\.0\.1|example\.(com|org))',
-  # Pages that require a login or only exist for maintainers
-  '^https://github\.com/spielkind/shop-notify/security/',
-  '^https://github\.com/spielkind/shop-notify/settings',
+  # This repository: its pages (files on main, issues, compare links of tags not yet
+  # released, maintainer-only settings) are often answered with 503 for automated
+  # requests; relative links between the documents are still checked as files
+  '^https://github\.com/spielkind/shop-notify(/|$)',
+  # Pages that require a login
   '^https://www\.etsy\.com/developers/your-apps',
-  # Comparison links point at this repo's own tags; the newest one only exists
-  # once the release is tagged, so these can't be checked on the release PR
-  '/spielkind/shop-notify/compare/',
 ]
 
 exclude_path = ["tests", "src"]
