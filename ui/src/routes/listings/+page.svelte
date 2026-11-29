@@ -25,10 +25,14 @@
 
 <nav class="tabs" aria-label={f.t.listings.status}>
 	{#each data.statuses as status (status.name)}
-		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- only a query string for this page -->
-		<a href={status.href} aria-current={data.filter.status === status.name ? 'page' : undefined}
-			>{label(status.name)} <span class="muted">{count(status.name)}</span></a
+		<!-- eslint-disable svelte/no-navigation-without-resolve -- only a query string for this page -->
+		<a
+			href={status.href}
+			aria-current={data.filter.status === status.name ? 'page' : undefined}
 		>
+			{label(status.name)} <span class="muted">{count(status.name)}</span>
+		</a>
+		<!-- eslint-enable svelte/no-navigation-without-resolve -->
 	{/each}
 </nav>
 
@@ -48,9 +52,9 @@
 		{f.t.listings.sort}
 		<select name="sort">
 			{#each data.sorts as sort (sort)}
-				<option value={sort} selected={data.filter.sort === sort}
-					>{f.t.listings.sorts[sort]}</option
-				>
+				<option value={sort} selected={data.filter.sort === sort}>
+					{f.t.listings.sorts[sort]}
+				</option>
 			{/each}
 		</select>
 	</label>

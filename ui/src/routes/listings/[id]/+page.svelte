@@ -58,9 +58,9 @@
 		{#if safeUrl(listing.url)}
 			<p>
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- external link to Etsy -->
-				<a href={safeUrl(listing.url)} rel="noopener noreferrer" target="_blank"
-					>{f.t.listing.viewOnEtsy} ↗</a
-				>
+				<a href={safeUrl(listing.url)} rel="noopener noreferrer" target="_blank">
+					{f.t.listing.viewOnEtsy} ↗
+				</a>
 			</p>
 		{/if}
 	</div>

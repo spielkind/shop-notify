@@ -24,14 +24,15 @@
 			<tr>
 				<td class="time"><time datetime={event.time}>{f.dateTime(event.time)}</time></td>
 				{#if showListing}
-					<td
-						><a href={resolve('/listings/[id]', { id: String(event.listing_id) })}
-							>{event.title}</a
-						></td
-					>
+					<td>
+						<a href={resolve('/listings/[id]', { id: String(event.listing_id) })}>
+							{event.title}
+						</a>
+					</td>
 				{/if}
-				<td><span class="tag" data-event={event.event}>{f.eventName(event.event)}</span></td
-				>
+				<td>
+					<span class="tag" data-event={event.event}>{f.eventName(event.event)}</span>
+				</td>
 				<td class="details">{f.details(event)}</td>
 			</tr>
 		{/each}
