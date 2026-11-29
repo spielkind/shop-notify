@@ -950,3 +950,30 @@ def test_queued_rows_follow_changed_filters_and_events(
         assert not store.pending()
     assert "Not notified, event disabled: Item 1" in caplog.text
     assert "Filtered (exclude keyword 'reserved'): Reserved 3" in caplog.text
+
+
+def test_removing_a_failing_target_does_not_resend_to_the_others(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    with ListingStore(path) as store:
+        outbox = store.configure_delivery({"a": "", "b": ""}, Schedule())
+        store.sync([priced(30)])
+        outbox.acknowledge("a", outbox.ready(NOW)["a"])  # "b" keeps failing
+        assert [item.listing_id for item in store.pending()] == [1]
+    with ListingStore(path) as store:
+        outbox = store.configure_delivery({"a": ""}, Schedule())
+        assert outbox.ready(NOW) == {}
+        assert not outbox.db.execute("SELECT 1 FROM notification_outbox").fetchall()
+        assert not store.pending()
+
+
+def test_a_notice_whose_targets_were_all_removed_before_delivery_is_requeued(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "test.db"
+    with ListingStore(path) as store:
+        store.configure_delivery({"b": ""}, Schedule())
+        store.sync([priced(30)])
+    with ListingStore(path) as store:
+        outbox = store.configure_delivery({"a": ""}, Schedule())
+        assert [item.listing_id for item in outbox.ready(NOW)["a"]] == [1]
+        assert [item.listing_id for item in store.pending()] == [1]

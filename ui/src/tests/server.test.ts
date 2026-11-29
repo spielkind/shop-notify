@@ -233,6 +233,14 @@ describe('layout', () => {
 		expect(data).toMatchObject({ versions: { ui: UI_VERSION, poller: null } });
 	});
 
+	it('still renders the page when the API fails otherwise', async () => {
+		testContext(() => [500, { error: 'bug' }]);
+		const data = await call(layout.load, {
+			locals: { user: { id: 1, name: 'admin' }, language: 'en', timeZone: 'UTC' }
+		});
+		expect(data).toMatchObject({ versions: { ui: UI_VERSION, poller: null } });
+	});
+
 	it('shows no versions to visitors', async () => {
 		const { requests } = testContext();
 		const data = await call(layout.load, {

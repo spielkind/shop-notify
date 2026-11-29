@@ -61,18 +61,38 @@ class Outbox:
                 self._baselines(group)
             # Removed/reassigned targets must not hold the queue open forever. A change
             # of credentials changes the hashed identity; it never exposes a URL in SQLite.
-            for target, group in db.execute("SELECT target, group_name FROM notification_outbox"):
+            removed: dict[int, float] = {}
+            for listing_id, target, group, queued in db.execute(
+                "SELECT listing_id, target, group_name, queued FROM notification_outbox"
+            ).fetchall():
                 if routes.get(target) != group:
-                    db.execute("DELETE FROM notification_outbox WHERE target = ?", (target,))
+                    removed[listing_id] = min(queued, removed.get(listing_id, queued))
+                    db.execute(
+                        "DELETE FROM notification_outbox WHERE listing_id = ? AND target = ?",
+                        (listing_id, target),
+                    )
+            # A notice already delivered to another target since it was queued is
+            # finished once its remaining targets are removed; it is never queued again.
+            delivered = {
+                listing_id
+                for listing_id, queued in removed.items()
+                if db.execute(
+                    """SELECT 1 FROM listing_events WHERE listing_id = ?
+                       AND event = 'notified' AND time >= ?""",
+                    (listing_id, int(queued)),
+                ).fetchone()
+            }
             # Notices waiting without any queued delivery: from before the outbox
-            # existed, polled while no target was configured, or whose targets were
-            # all removed. Listings delivered to some target are never queued again.
+            # existed, polled while no target was configured, or whose targets were all
+            # removed before any delivery - these are queued for the current targets.
             for listing_id, notice in db.execute(
                 """SELECT listing_id, pending FROM listings WHERE pending IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM notification_outbox o
                                    WHERE o.listing_id = listings.listing_id)"""
             ).fetchall():
-                self.queue(listing_id, [Notice.model_validate_json(notice)])
+                if listing_id not in delivered:
+                    self.queue(listing_id, [Notice.model_validate_json(notice)])
+            self._clear_finished()
             db.execute("INSERT OR IGNORE INTO delivery_metadata VALUES ('initialized')")
 
     def _schedule_group(self, group: str, now: float) -> None:

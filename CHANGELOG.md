@@ -24,7 +24,9 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
   "… und N weitere"), so that Telegram and similar services don't reject them and the
   delivery isn't retried forever; e-mails still list all items
 - Notifications queued while no target was configured are delivered once a target
-  exists, also after the outbox was initialised
+  exists, also after the outbox was initialised (as are notifications whose targets
+  were all removed before any delivery); removing a failing target never sends a
+  notification again to the targets that already got it
 - Queued notifications respect later changes: events no longer in `NOTIFY_EVENTS` are
   dropped (logged as "Not notified, event disabled"), and listings that no longer pass
   the filters are recorded as filtered
