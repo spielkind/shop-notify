@@ -31,6 +31,7 @@ from shop_notify.db import (
     ListingStore,
     Poll,
     StoredListing,
+    UnknownCursorError,
 )
 
 log = logging.getLogger(__name__)
@@ -253,7 +254,7 @@ def _listing(db_path: Path, match: re.Match[str], params: dict[str, str]) -> Pay
         listing = store.listing(listing_id)
         if listing is None:
             return HTTPStatus.NOT_FOUND, Error(f"Listing {listing_id} is not in the database")
-        events = store.events(listing_id=listing_id, newest_first=True)
+        events = store.events(listing_id=listing_id, newest_first=True, limit=MAX_LIMIT)
     return HTTPStatus.OK, ListingDetail(listing, events)
 
 
@@ -287,7 +288,7 @@ def _dispatch(
     route, match = found
     try:
         return route.handler(db_path, match, _parameters(query))
-    except _BadRequestError as e:
+    except (_BadRequestError, UnknownCursorError) as e:
         return HTTPStatus.BAD_REQUEST, Error(str(e))
     except DatabaseUnavailableError as e:
         return HTTPStatus.SERVICE_UNAVAILABLE, Error(str(e))

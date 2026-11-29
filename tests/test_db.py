@@ -18,6 +18,7 @@ from shop_notify.db import (
     Event,
     ListingStore,
     StoredListing,
+    UnknownCursorError,
 )
 from shop_notify.models import Listing, ListingImage, Money
 from tests.helpers import make_listing, sync
@@ -545,7 +546,8 @@ def test_events_can_be_filtered_and_paged(store: ListingStore) -> None:
     second = store.events(newest_first=True, limit=2, before=first[-1].id)
     rest = store.events(newest_first=True, limit=2, before=second[-1].id)
     assert [*first, *second, *rest] == newest
-    assert store.events(before=999) == []
+    with pytest.raises(UnknownCursorError, match="unknown cursor 999"):
+        store.events(before=999)
 
 
 def test_polls_can_be_paged_newest_first(store: ListingStore) -> None:
@@ -557,6 +559,8 @@ def test_polls_can_be_paged_newest_first(store: ListingStore) -> None:
     page = store.polls(newest_first=True, limit=2)
     assert [p.error for p in store.polls(newest_first=True, before=page[-1].id)] == ["100"]
     assert [p.error for p in store.polls(since=200)] == ["200", "300"]
+    with pytest.raises(UnknownCursorError):
+        store.polls(before=999)
 
 
 # --- listings and their images ----------------------------------------------------
@@ -644,6 +648,8 @@ def test_listings_in_every_order(store: ListingStore) -> None:
         assert stored_ids(store.listings(sort=sort)) == ids, sort
     with pytest.raises(ValueError, match="before only works"):
         store.listings(sort="title", before=1)
+    with pytest.raises(UnknownCursorError):
+        store.listings(before=999)
 
 
 def test_listing_counts_with_missing_and_sold_out(store: ListingStore) -> None:
@@ -687,3 +693,15 @@ def test_images_are_looked_up_once_per_change(store: ListingStore) -> None:
         store.mark_as_notified(store.pending())
         store.sync([changed, make_listing(2)])
     assert store.listings_needing_images(10) == [1]
+
+
+def test_sync_ignores_duplicate_listings(store: ListingStore) -> None:
+    with at(100):
+        assert store.sync([make_listing(1), make_listing(1)]).new == 1
+    renamed = make_listing(1, "Renamed")
+    with at(200):
+        result = store.sync([make_listing(2), renamed, make_listing(1), renamed])
+    assert (result.new, result.back, result.restocked) == (1, 0, 0)
+    assert events(store) == [(1, "new"), (2, "new"), (1, "title_changed")]
+    assert store.listing(1) is not None
+    assert store.listing(1).listing.title == "Renamed 1"  # type: ignore[union-attr]

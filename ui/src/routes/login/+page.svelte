@@ -20,6 +20,8 @@
 			<h2>{f.t.login.title}</h2>
 			{#if form?.invalid}
 				<p class="notice error" role="alert">{f.t.login.invalid}</p>
+			{:else if form?.noAddress}
+				<p class="notice error" role="alert">{f.t.login.noAddress}</p>
 			{:else if form?.minutes}
 				<p class="notice error" role="alert">{f.t.login.tooManyAttempts(form.minutes)}</p>
 			{/if}

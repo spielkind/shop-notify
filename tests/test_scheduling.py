@@ -45,6 +45,10 @@ def timestamp(value: str) -> float:
     return datetime.fromisoformat(value).timestamp()
 
 
+# Without quiet hours or digests, immediate deliveries are ready at any time
+NOW = datetime.fromisoformat("2026-10-26T12:00+00:00").timestamp()
+
+
 def client(items: list[Listing]) -> MagicMock:
     result = MagicMock(spec=EtsyClient)
     result.quota = None
@@ -119,6 +123,29 @@ def test_schedule_boundaries_and_next_slots() -> None:
     )
     assert schedule.next_slot("oma", timestamp("2026-10-27T08:00")) == timestamp("2026-11-02T08:00")
     assert schedule.next_slot("oma", timestamp("2026-10-26T08:00")) == timestamp("2026-11-02T08:00")
+
+
+def test_dst_spring_forward_nonexistent_local_time() -> None:
+    os.environ["TZ"] = "Europe/Berlin"
+    time.tzset()
+    # 2026-03-29 02:00 CET jumps to 03:00 CEST; 02:30 doesn't exist locally
+    schedule = Schedule(
+        {"family": "daily", "oma": "weekly"}, "02:00-03:00", time="02:30", day="sun"
+    )
+    before = datetime.fromisoformat("2026-03-29T00:59+00:00").timestamp()  # 01:59 CET
+    after = datetime.fromisoformat("2026-03-29T01:00+00:00").timestamp()  # 03:00 CEST
+    assert not schedule.quiet(before)
+    assert not schedule.quiet(after)
+    for group in ("family", "oma"):
+        slot = schedule.next_slot(group, before)
+        assert before < slot <= after + 3600
+        assert not schedule.quiet(slot)
+        following = schedule.next_slot(group, slot)
+        assert following > slot
+        assert schedule.next_slot(group, following) > following
+    # The missing 02:30 is taken as 03:30 CEST: one slot that day, the same before and after
+    slot = datetime.fromisoformat("2026-03-29T03:30+02:00").timestamp()
+    assert schedule.next_slot("family", before) == schedule.next_slot("family", after) == slot
 
 
 def notifier_config(path: Path) -> AppriseNotifier:
@@ -620,12 +647,12 @@ def test_obsolete_queued_price_is_removed_and_quantity_refreshed(tmp_path: Path)
     ) as store:
         outbox = store.configure_delivery({"one": ""}, Schedule())
         store.sync([priced(30, quantity=10)])
-        outbox.acknowledge("one", outbox.ready(time.time())["one"])
+        outbox.acknowledge("one", outbox.ready(NOW)["one"])
         store.sync([priced(20, quantity=1)])
         store.sync([priced(40, quantity=3)])
-        assert not outbox.ready(time.time())
+        assert not outbox.ready(NOW)
         outbox.queue(1, [Notice(kind="low_stock", quantity=1)])
-        assert notice(outbox.ready(time.time())["one"][0]).quantity == 3
+        assert notice(outbox.ready(NOW)["one"][0]).quantity == 3
 
 
 def test_partial_drop_rebound_does_not_requeue_successful_targets(tmp_path: Path) -> None:
@@ -679,16 +706,16 @@ def test_group_baselines_missing_prices_and_partial_new(tmp_path: Path) -> None:
     with ListingStore(tmp_path / "test.db") as store:
         outbox = store.configure_delivery({"a": "", "b": ""}, Schedule())
         store.sync([make_listing(1)])
-        outbox.acknowledge("a", outbox.ready(time.time())["a"])
+        outbox.acknowledge("a", outbox.ready(NOW)["a"])
         assert outbox.prices(1)[""] is None
         store.sync([priced(30)])
-        outbox.acknowledge("b", outbox.ready(time.time())["b"])
+        outbox.acknowledge("b", outbox.ready(NOW)["b"])
         assert value(outbox.prices(1)[""]) == 30
         with outbox.db:
             outbox.queue(1, [Notice(kind="new")])
-        outbox.acknowledge("a", outbox.ready(time.time())["a"])
+        outbox.acknowledge("a", outbox.ready(NOW)["a"])
         store.sync([priced(40)])
-        outbox.acknowledge("b", outbox.ready(time.time())["b"])
+        outbox.acknowledge("b", outbox.ready(NOW)["b"])
         assert value(outbox.prices(1)[""]) == 30
 
 
@@ -738,7 +765,7 @@ def test_migrated_filtered_listing_is_not_mistaken_for_delivered(tmp_path: Path)
         store.queue_refiltered([priced(30)])
         result = store.sync([])
         store.record_states({1: "sold_out"}, result)
-        assert not outbox.ready(time.time())
+        assert not outbox.ready(NOW)
         assert not store.pending()
 
 

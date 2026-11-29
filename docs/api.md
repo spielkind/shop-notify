@@ -44,7 +44,7 @@ All responses are JSON. Times are UTC in ISO 8601 (`2026-10-26T11:54:15Z`); a `s
 Whether the database can be read, and the last poll:
 
 ```json
-{"status": "ok", "version": "1.8.1", "schema_version": 5,
+{"status": "ok", "version": "1.8.2", "schema_version": 5,
  "last_poll": {"id": 4711, "time": "2026-10-26T11:54:15Z", "reported": 124, "received": 124,
                "complete": true, "new": 0, "back": 0, "missing": 0, "gone": 0, "filtered": 0,
                "restocked": 0, "sold_out": 0, "error": null},
@@ -61,7 +61,7 @@ The polls of the last `POLL_HISTORY_DAYS`, newest first: `{"polls": [...], "next
 |---|---|
 | `since` | Only polls from this time on |
 | `limit` | Polls per page, 1–500 (default 100) |
-| `before` | Continue after this poll ID – the `next` of the previous page |
+| `before` | Continue after this poll ID – the `next` of the previous page; `400` (`unknown cursor`) if there is no such poll (anymore) |
 
 ### `GET /api/events`
 
@@ -72,7 +72,7 @@ The [events](events.md) of all listings, newest first: `{"events": [...], "next"
 | `event` | Only these events, comma-separated, e.g. `sold_out,restocked` |
 | `q` | Only listings whose title contains this text (ignoring the case of ASCII letters) |
 | `listing_id` | Only this listing |
-| `since`, `limit`, `before` | As for `/api/polls` |
+| `since`, `limit`, `before` | As for `/api/polls`; `before` is an event ID |
 
 ### `GET /api/listings`
 
@@ -83,11 +83,11 @@ The listings, in the order `sort`, with the number of listings per status: `{"li
 | `status` | `listed` (in the shop, the default), `missing`, `sold_out`, `gone` or `all` |
 | `q` | Only listings whose title contains this text (ignoring the case of ASCII letters) |
 | `sort` | `newest` (first seen, the default), `oldest`, `price_asc`, `price_desc`, `title`, `changed` (last changed on Etsy) or `stock` (most in stock); ties are broken by the listing ID, listings without a price or quantity come last |
-| `limit`, `before` | As for `/api/polls`; `before` is a listing ID and only works with `sort=newest` (`400` otherwise) – for the other orders, ask for up to 500 at once |
+| `limit`, `before` | As for `/api/polls`; `before` is a listing ID and only works with `sort=newest` (`400` otherwise, or if the listing is unknown) – for the other orders, ask for up to 500 at once |
 
 ### `GET /api/listings/{id}`
 
-A listing with its latest state and all its events, newest first:
+A listing with its latest state and its events, newest first – the most recent 500 (like the largest page of `/api/events`; use `/api/events?listing_id=…` to page through more):
 
 ```json
 {"listing": {"listing": {"listing_id": 1550875589, "title": "…", "url": "…", "price": {"amount": 2500, "divisor": 100, "currency_code": "EUR"}, …},
