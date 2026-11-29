@@ -46,9 +46,11 @@ The web UI is a separate [SvelteKit](https://svelte.dev/docs/kit) app in [`ui/`]
    page by page. Each listing is validated on its own; invalid ones are logged and
    skipped.
 2. `ListingStore.sync` stores the current listings, records changes of price, title
-   and quantity, and queues a notification (`pending`) for the enabled
-   [events](events.md): new, back, restocked, price drop or rise, low stock. A queued
-   notification stays until it was sent, so failed ones are retried.
+   and quantity, and queues a notification for the enabled [events](events.md): new,
+   back, restocked, price drop or rise, low stock. The outbox (`notification_outbox`)
+   is the only delivery queue: one row per listing and target, kept until that target
+   accepted it, so failed ones are retried. `listings.pending` holds the most important
+   waiting notice per listing for the filters and the API.
    - A listing that is missing from a complete response is marked as
      *missing*; if it comes back before `FORGET_AFTER_HOURS` (24 h) nothing is sent.
    - After that it counts as *gone*. If it comes back later, it is notified as *back in
@@ -69,7 +71,9 @@ The web UI is a separate [SvelteKit](https://svelte.dev/docs/kit) app in [`ui/`]
 5. On the first run (empty database) the new listings are only recorded and printed to
    the console. Otherwise the notification is rendered with the stored images and sent
    to eligible targets. The durable outbox applies quiet hours and recipient digest
-   slots (see [notifications.md](notifications.md)). Each successful target is
+   slots (see [notifications.md](notifications.md)). Without any target (e.g.
+   `NOTIFY_CONSOLE=false` and no URLs) nothing is delivered: the notifications stay
+   queued (and are logged) until a target is configured. Each successful target is
    acknowledged separately; only failed targets retry on the next eligible poll.
    Never-delivered new listings that are gone/sold out are discarded. Delivery is
    not exactly once: a crash between sending and acknowledgement can duplicate it.
@@ -168,7 +172,7 @@ All times are Unix timestamps (UTC). Events:
 |---|---|---|
 | `new` | first seen | price and Etsy's timestamps: `created`, `renewed`, `active_since`, `modified` |
 | `imported` | taken over from a database of version 1.0 | – |
-| `notified` / `recorded` | target accepted notification / only recorded (first run) | `kind`, `group` for routed deliveries; legacy/recorded: `kind` unless `new` |
+| `notified` / `recorded` | target accepted notification / only recorded (first run) | `kind`, `group` when notified (before 1.9 also `kind` only); recorded: `kind` unless `new` |
 | `missing` | came back within `FORGET_AFTER_HOURS` | `since` (last seen), `seconds` missing |
 | `gone` | missing for longer than `FORGET_AFTER_HOURS` | – |
 | `filtered` | held back by the filters | `reason`, e.g. `exclude regex '^reserved\b'` |
@@ -187,8 +191,8 @@ table of 1.0 (`listing_id`, `request_date`, `notified_date`, `result`); version 
 and the poll counts `restocked` and `sold_out`; version 4 (Shop Notify 1.6) added the
 images `image_url`, `thumbnail_url` and `image_checked`; version 5 (Shop Notify 1.8)
 added `notification_outbox`, `recipient_prices`, `delivery_groups` and the one-time
-fanout marker in `delivery_metadata`. `listings.pending` remains a compatibility
-summary for the API; per-target delivery state is authoritative in the outbox.
+fanout marker in `delivery_metadata`. Since 1.9 the outbox is the only delivery queue;
+`listings.pending` remains the filter stage and the API's pending summary.
 
 ## External interfaces and trust boundaries
 

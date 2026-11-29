@@ -78,6 +78,14 @@ class RecordingNotifier:
         self.initial.append(initial)
         self.images.append([item.image_url for item in listings])
 
+    @property
+    def routes(self) -> dict[str, str]:
+        return {"recording": ""}
+
+    def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
+        self.notify(listings)
+        return True
+
 
 def test_build_notifier_console() -> None:
     assert isinstance(cli.build_notifier(_settings()), ConsoleNotifier)
@@ -186,7 +194,8 @@ def test_run_once_does_not_log_items_if_notification_fails(
     client.listing_images.return_value = {}
     store = ListingStore(":memory:")
     notifier = MagicMock()
-    notifier.notify.side_effect = NotificationError("all targets failed")
+    notifier.routes = {"target": ""}
+    notifier.deliver.return_value = False
 
     with pytest.raises(NotificationError):
         cli.run_once(client, store, notifier, 42, notify_existing=True)
@@ -305,11 +314,15 @@ def test_run_once_records_failed_polls() -> None:
     client.active_listings.side_effect = None
     client.active_listings.return_value = [make_listing(1)]
     notifier = MagicMock()
-    notifier.notify.side_effect = NotificationError("all targets failed")
+    notifier.routes = {"target": ""}
+    notifier.deliver.return_value = False
     with pytest.raises(NotificationError):
         cli.run_once(client, store, notifier, 42, notify_existing=True)
 
-    assert [p.error for p in store.polls()] == ["Etsy is down", "all targets failed"]
+    assert [p.error for p in store.polls()] == [
+        "Etsy is down",
+        "Sending notifications failed for 1 target(s); queued for retry",
+    ]
     store.close()
 
 

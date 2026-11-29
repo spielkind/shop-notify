@@ -306,10 +306,7 @@ def run_once(
     they are notified once they pass (e.g. after a title change). Every poll is
     recorded, including failed ones.
     """
-    if schedule is not None and isinstance(
-        notifier, (AppriseNotifier, ConsoleNotifier, MultiNotifier)
-    ):
-        store.configure_delivery(notifier.routes, schedule)
+    store.configure_delivery(notifier.routes, schedule or Schedule())
     try:
         listings = list(client.active_listings(shop_id))
     except EtsyError as e:
@@ -334,7 +331,7 @@ def run_once(
     error = None
     try:
         if pending and first_run and not notify_existing:
-            if store.outbox is None or not store.outbox.schedule.quiet(time.time()):
+            if not store.outbox.schedule.quiet(time.time()):
                 notifier.notify(pending, initial=True)
             store.mark_as_notified(pending, sent=False)
             log.info(
@@ -343,19 +340,7 @@ def run_once(
                 len(pending),
             )
             return 0
-        if store.outbox is not None and isinstance(
-            notifier, (AppriseNotifier, ConsoleNotifier, MultiNotifier)
-        ):
-            return deliver_outbox(store, notifier, pending)
-        if pending:
-            notifier.notify(add_images(store, pending))
-            store.mark_as_notified(pending)
-            for item in pending:
-                log.info("%s", describe_notice(item))
-            log.info("Notified %d item(s)", len(pending))
-        else:
-            log.info("No new items this time")
-        return len(pending)
+        return deliver_outbox(store, notifier, pending)
     except NotificationError as e:
         error = str(e)
         raise
@@ -371,11 +356,11 @@ def run_once(
 
 def deliver_outbox(
     store: ListingStore,
-    notifier: AppriseNotifier | ConsoleNotifier | MultiNotifier,
+    notifier: Notifier,
     pending: Sequence[Listing],
 ) -> int:
+    """Queue ``pending`` per target and send what is due; failed targets stay queued."""
     outbox = store.outbox
-    assert outbox is not None
     store.queue_refiltered(pending)
     now = time.time()
     sent: set[int] = set()
@@ -396,8 +381,17 @@ def deliver_outbox(
             failed += 1
     if not pending and not batches:
         log.info("No new items this time")
+    elif not outbox.routes:
+        log.info(
+            "No notification targets: %d item(s) stay queued until one is configured",
+            len(pending),
+        )
+    elif failed:
+        log.info("Notified %d item(s); failed deliveries stay queued", len(sent))
+    elif not sent:
+        log.info("%d item(s) queued for a later delivery", len(pending))
     else:
-        log.info("Notified %d item(s); remaining deliveries stay queued", len(sent))
+        log.info("Notified %d item(s)", len(sent))
     if failed:
         raise NotificationError(
             f"Sending notifications failed for {failed} target(s); queued for retry"

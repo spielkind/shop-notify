@@ -83,8 +83,9 @@ urls:
   exists. Groups added after initialization start from the **current listing price**;
   existing groups keep their baselines. Future deliveries update each group's
   baseline independently.
-- With no delivery routes, polls do not acknowledge queued notifications, and the
-  initial fan-out of legacy pending notifications waits until a route is enabled.
+- With no delivery routes, polls do not acknowledge queued notifications (the log
+  says how many stay queued), and the initial fan-out of pending notifications from
+  before 1.8 waits until a route is enabled.
   A first-run-only console is not a delivery route; first-run suppression and
   filtering still apply.
 - With delivery routes enabled, removing/reassigning a target drops its old queued
