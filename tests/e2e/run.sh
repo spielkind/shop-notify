@@ -214,9 +214,13 @@ docker run -d --name shop-notify-e2e-ui --network host --read-only --tmpfs /data
 wait_for 30 curl -sf http://127.0.0.1:$UI_PORT/healthz || fail "UI did not start"
 [[ $(curl -s -H "Host: localhost" http://127.0.0.1:$UI_PORT/login) == *"No account has been set up yet"* ]] \
   || fail "no hint to create an account"
-printf '%s\n' "$UI_PASSWORD" \
-  | docker exec -i shop-notify-e2e-ui shop-notify-ui set-password admin --password-stdin >/dev/null \
-  || fail "account not created"
+# One account per proxy: they are tested at the same time, and the limit of failed
+# sign-ins counts each attempt per user while its password is checked
+for user in admin-Caddy admin-nginx admin-Apache; do
+  printf '%s\n' "$UI_PASSWORD" \
+    | docker exec -i shop-notify-e2e-ui shop-notify-ui set-password "$user" --password-stdin >/dev/null \
+    || fail "account $user not created"
+done
 [[ $(curl -s -o /dev/null -w '%{http_code}' -H "Host: evil.example" http://127.0.0.1:$UI_PORT/login) == 421 ]] \
   || fail "request for another host name answered"
 
@@ -245,9 +249,9 @@ ui_flow() {
   [[ $(curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' "$UI/events") \
     == "303 $UI/login?redirectTo=%2Fevents" ]] || fail "$1: not redirected to the login page"
   [[ $(curl -sk -o /dev/null -w '%{http_code}' -H 'Accept: text/html' -H "Origin: $UI" \
-    --data 'username=admin&password=wrong' "$UI/login") == 400 ]] || fail "$1: wrong password accepted"
+    --data "username=admin-$1&password=wrong" "$UI/login") == 400 ]] || fail "$1: wrong password accepted"
   [[ $(curl -sk -c "$jar" -o /dev/null -w '%{http_code}' -H 'Accept: text/html' -H "Origin: $UI" \
-    --data-urlencode username=admin --data-urlencode "password=$UI_PASSWORD" "$UI/login") == 303 ]] \
+    --data-urlencode "username=admin-$1" --data-urlencode "password=$UI_PASSWORD" "$UI/login") == 303 ]] \
     || fail "$1: sign-in failed"
   grep -q "__Host-session" "$jar" || fail "$1: no session cookie"
   curl -skf -b "$jar" "$UI/" > "$page" || fail "$1: overview not shown"
