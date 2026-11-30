@@ -8,7 +8,17 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 
 ## [Unreleased]
 
-2.0.0 (in progress) – watch multiple shops in one instance (#7).
+## [2.0.0] - 2026-11-30
+
+Watch several shops in one instance (#7), with a reworked web UI. Existing single-shop
+installations keep working without changes: `.env`, `notify.yml` and `filters.yml` stay
+as they are.
+
+### Upgrading from 1.x
+- The database is upgraded to schema 6 at the first start (backup `<DB_PATH>.bak-v5`);
+  1.x can't read it anymore – to go back, restore the backup (docs/backup.md)
+- Update the poller, API and UI containers together (`docker compose pull && docker
+  compose up -d`)
 
 ### Added
 - Several shops in one instance: `ETSY_SHOP_NAME` and `ETSY_SHOP_ID` accept
@@ -485,7 +495,8 @@ until it has been verified against the real Etsy API with an approved key.
 
 Original version for the Etsy API v2 (never tagged).
 
-[Unreleased]: https://github.com/spielkind/shop-notify/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/spielkind/shop-notify/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/spielkind/shop-notify/compare/v1.10.0...v2.0.0
 [1.10.0]: https://github.com/spielkind/shop-notify/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/spielkind/shop-notify/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/spielkind/shop-notify/compare/v1.8.2...v1.9.0
