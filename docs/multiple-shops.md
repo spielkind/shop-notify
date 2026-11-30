@@ -42,7 +42,9 @@ Shops configured by ID only are shown as "shop 12345678" unless `shops.yml` give
 Everything is checked at startup, which stops with a clear message for invalid filters,
 duplicate shops, or a `notify` tag that no notification target has. Once a shop names
 tags in `notify`, a tag on a target that no shop names and that isn't a digest group
-(`NOTIFY_DIGEST`) is logged as a warning – it is probably a typo, and it is ignored.
+(`NOTIFY_DIGEST`) is logged as a warning – it is probably a typo, and it is ignored. A shop
+that no target receives (every target has tags selecting other shops) is warned about as
+well.
 
 ## Who receives what
 
@@ -87,7 +89,10 @@ urls:
 ```
 
 Messages name the shop of each item. A summary with items of several shops groups them by
-shop (subject e.g. "5 new items in 2 shops"); with a single shop it looks as before.
+shop (subject e.g. "5 new items in 2 shops"); with a single shop it looks as before. A shop
+configured by ID only is called "the shop" when it is alone in a message and
+"shop 12345678" next to others. `shop-notify test-notify` uses the shop's name only if
+exactly one shop is configured, otherwise "the shop".
 
 ## Filters
 
@@ -151,7 +156,10 @@ plus a minute after the last successful poll of any shop.
   `NOTIFY_EXISTING_ON_FIRST_RUN=true`). Adding a shop never floods the targets with
   notifications.
 - **Removing a shop:** it is no longer polled; its listings and history stay in the
-  database (the `shops` table marks it inactive).
+  database (the `shops` table marks it inactive). Notifications of it that were still
+  queued stay queued but aren't sent while it isn't configured – a warning at startup
+  says how many; they are sent if it is added again. The same applies to the shop of a
+  1.x database when another shop is configured instead.
 - **Adding it again:** its listings are known, so there is no first run; changes since
   the last poll are notified as usual (e.g. items that came back).
 

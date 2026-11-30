@@ -249,8 +249,16 @@ def check_tags(
     used = set().union(*(shop.notify for shop in shops))
     if not used:
         return []
-    return [
+    warnings = [
         f"Notification tag {tag!r} is named by no shop's notify and is no digest group - "
         "it is ignored (a target without other such tags receives all shops)"
         for tag in sorted(known - used - set(digest_groups))
     ]
+    routes = target_shops(shops, tags).values()
+    warnings += [
+        f"{shop.label}: no notification target receives it - every target has tags that "
+        "select other shops; add one of them to its notify"
+        for shop in shops
+        if not any(route is None or shop.shop_id in route for route in routes)
+    ]
+    return warnings

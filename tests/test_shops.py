@@ -385,9 +385,16 @@ def test_a_single_shop_looks_as_before() -> None:
     assert message.subject == "1 new item in named"
     assert "──" not in message.text
     assert message.items[0].subject == "New in named: Item 1"
-    message = MessageRenderer(shop_name="configured").render([_item(1, 1, None)])
+    # Listings without a shop (samples) get the name of the only configured shop
+    message = MessageRenderer(shop_name="configured").render([_item(1, None, None)])
     assert message.subject == "1 new item in configured"
+    assert message.items[0].subject == "New in configured: Item 1"
+    # A shop without a known name is not given the configured one (it may be another)
+    message = MessageRenderer(shop_name="configured").render([_item(1, 1, None)])
+    assert message.subject == "1 new item in the shop"
+    assert message.items[0].subject == "New in the shop: Item 1"
     assert MessageRenderer().render([_item(1, 1, None)]).subject == "1 new item in the shop"
+    assert MessageRenderer(shop_name="x").render([]).subject.endswith(" in x")
 
 
 @pytest.mark.parametrize(
@@ -532,3 +539,75 @@ def test_healthcheck_allows_for_the_effective_interval(
 def test_the_example_file_is_valid() -> None:
     shops = load_file(Path(__file__).parent.parent / "shops.example.yml")
     assert [shop.label for shop in shops] == ["mabgraves", "another-shop"]
+
+
+@pytest.mark.parametrize(
+    ("names", "ids", "shown"),
+    [
+        ("mabgraves", None, "mabgraves"),
+        ("b", "1", "b"),  # one name and one ID: the same shop, as in 1.x
+        ("a,b", None, None),
+        (None, "1", None),
+        ("b", "1,2", None),
+    ],
+)
+def test_test_notify_names_only_a_single_shop(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    names: str | None,
+    ids: str | None,
+    shown: str | None,
+) -> None:
+    for key, value in (("ETSY_SHOP_NAME", names), ("ETSY_SHOP_ID", ids)):
+        if value is not None:
+            monkeypatch.setenv(key, value)
+    assert NotifySettings().display_shop_name() == shown
+    with pytest.raises(SystemExit):
+        cli.main(["test-notify"])
+    assert f"[Test] 2 new items in {shown or 'the shop'}\n" in capsys.readouterr().out
+
+
+def test_invalid_shops_leave_test_notify_generic(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ETSY_SHOP_NAME", "a,a")
+    assert NotifySettings().display_shop_name() is None
+
+
+def test_a_shop_no_target_receives_is_warned_about() -> None:
+    shops = [Shop(1, notify=frozenset({"family"})), Shop(2, name="two")]
+    tags = {"family": frozenset({"family"})}
+    assert check_tags(shops, tags, []) == [
+        "two: no notification target receives it - every target has tags that "
+        "select other shops; add one of them to its notify"
+    ]
+    assert check_tags(shops, {**tags, "phone": frozenset()}, []) == []
+
+
+def test_a_shop_no_longer_configured_keeps_its_queue(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "test.db"
+    with ListingStore(path) as store:
+        store.configure_delivery({"t": ""}, Schedule())
+        store.sync([make_listing(1)])
+        store.record_poll(reported=1)
+    # A database of version 1.x for shop 42
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DROP INDEX listings_shop")
+        db.execute("DROP TABLE shops")
+        for table in ("listings", "polls"):
+            db.execute(f"ALTER TABLE {table} DROP COLUMN shop_id")
+        db.execute("INSERT INTO store_metadata VALUES ('shop_id', '42')")
+        db.execute("PRAGMA user_version = 5")
+
+    with ListingStore(path) as store:
+        store.register_shops([Shop(7, name="seven")])
+        assert [(s.label, s.active) for s in store.shops()] == [("seven", True), ("shop 42", False)]
+        assert "shop 42 is no longer configured: 1 notification(s) of it stay queued" in caplog.text
+        outbox = store.configure_delivery({"t": ""}, Schedule())
+        assert outbox.ready(time.time()) == {}  # not sent while it isn't watched
+        assert [item.listing_id for item in store.pending()] == [1]
+
+    with ListingStore(path) as store:
+        store.register_shops([Shop(7), Shop(42)])
+        outbox = store.configure_delivery({"t": ""}, Schedule())
+        assert [item.listing_id for item in outbox.ready(time.time())["t"]] == [1]

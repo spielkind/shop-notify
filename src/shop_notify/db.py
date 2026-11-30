@@ -948,6 +948,26 @@ class ListingStore:
                         f"UPDATE {table} SET shop_id = ? WHERE shop_id IS NULL",  # constant
                         (shops[0].shop_id,),
                     )
+            # Shops of earlier data that are no longer configured (e.g. the shop of a
+            # database of version 1.x when another one is configured now)
+            for table in ("listings", "polls"):
+                self._db.execute(
+                    f"""INSERT OR IGNORE INTO shops (shop_id, active)
+                        SELECT DISTINCT shop_id, 0 FROM {table} WHERE shop_id IS NOT NULL
+                    """  # only the constant table names are interpolated
+                )
+        for shop_id, name, count in self._db.execute(
+            """
+            SELECT s.shop_id, s.name, COUNT(*) FROM listings l JOIN shops s USING (shop_id)
+            WHERE s.active = 0 AND l.pending IS NOT NULL GROUP BY s.shop_id ORDER BY s.shop_id
+            """
+        ).fetchall():
+            log.warning(
+                "%s is no longer configured: %d notification(s) of it stay queued and are "
+                "sent if it is configured again",
+                name or f"shop {shop_id}",
+                count,
+            )
         unassigned = self._db.execute(
             "SELECT COUNT(*) FROM listings WHERE shop_id IS NULL"
         ).fetchone()[0]

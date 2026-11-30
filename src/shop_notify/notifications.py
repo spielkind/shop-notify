@@ -350,14 +350,17 @@ class MessageRenderer:
     def _groups(self, listings: Sequence[Listing]) -> list[tuple[str, list[Listing]]]:
         """The listings grouped by shop, in the order the shops first appear.
 
-        With a single shop, its name is the configured one if the listing has none.
+        Each group is named after its shop; listings without a shop (e.g. samples) get
+        the configured name. A single shop without a known name gets "" (templates then
+        say "the shop", as in 1.x); with several, its ID.
         """
         groups: dict[int | None, list[Listing]] = {}
         for item in listings:
             groups.setdefault(item.shop_id, []).append(item)
-        if len(groups) <= 1:
-            name = listings[0].shop_name if listings else None
-            return [(name or self._shop_name or "", list(listings))] if listings else []
+        if len(groups) == 1:
+            [(shop_id, items)] = groups.items()
+            own = items[0].shop_name
+            return [(own or (self._shop_name if shop_id is None else None) or "", items)]
         return [
             (_shop_label(items[0]) or self._shop_name or "?", items) for items in groups.values()
         ]
@@ -369,16 +372,14 @@ class MessageRenderer:
         names = [name for name, _ in groups if name]
         context = {
             "listings": listings,
-            "shop_name": ", ".join(names) if names else self._shop_name,
+            "shop_name": ", ".join(names) or (None if groups else self._shop_name),
             "shop_count": len(groups),
             "groups": groups,
             "initial": initial,
             "test": test,
         }
         subject = self._env.get_template("subject.txt.j2").render(context).strip()
-        shop_of = {
-            item.listing_id: name or self._shop_name for name, items in groups for item in items
-        }
+        shop_of = {item.listing_id: name or None for name, items in groups for item in items}
         items = tuple(
             ItemMessage(
                 subject=self._env.get_template("item_subject.txt.j2")

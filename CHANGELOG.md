@@ -35,7 +35,9 @@ are not adapted yet.
   the database belonged to
 - A database no longer refuses another shop: a newly configured shop is added, and its
   first poll only records its items (as the first run of a new installation), so adding a
-  shop never floods the targets. Shops no longer configured keep their data
+  shop never floods the targets. Shops no longer configured keep their data; notifications
+  of them still queued are kept but only sent if the shop is configured again (warned
+  about at startup). A shop that no notification target receives is warned about
 - Missing, gone and sold-out tracking, image and state lookups, incomplete responses and
   the poll log work per shop; a listing is never marked missing because another shop was
   polled

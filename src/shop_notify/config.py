@@ -9,7 +9,7 @@ from shop_notify.db import EventSettings
 from shop_notify.filters import Filters
 from shop_notify.models import EVENTS
 from shop_notify.scheduling import Schedule, digest_groups
-from shop_notify.shops import ShopConfig
+from shop_notify.shops import ShopConfig, ShopConfigError
 from shop_notify.shops import configured as configured_shops
 
 
@@ -100,6 +100,18 @@ class NotifySettings(BaseSettings):
         if isinstance(value, int) and not isinstance(value, bool):
             return str(value)
         return None if isinstance(value, str) and not value.strip() else value
+
+    def display_shop_name(self) -> str | None:
+        """The name shown in messages without a shop of their own (e.g. test-notify).
+
+        Only with exactly one configured shop: its name, if it has one. Invalid shop
+        settings are reported when polling starts.
+        """
+        try:
+            shops = self.shops()
+        except ShopConfigError:
+            return None
+        return shops[0].name if len(shops) == 1 else None
 
     def shops(self) -> list[ShopConfig]:
         """The configured shops; raises ``ShopConfigError`` if they are invalid."""

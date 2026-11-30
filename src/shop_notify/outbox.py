@@ -253,7 +253,8 @@ class Outbox:
             """SELECT o.target, l.result, o.notice, l.shop_id, s.name
                FROM notification_outbox o JOIN listings l USING(listing_id)
                LEFT JOIN shops s ON s.shop_id = l.shop_id
-               WHERE o.digest_slot IS NULL OR o.digest_slot <= ?
+               WHERE (o.digest_slot IS NULL OR o.digest_slot <= ?)
+                 AND s.active IS NOT 0 -- shops no longer configured keep their queue
                ORDER BY o.queued, o.listing_id""",
             (now,),
         ).fetchall():

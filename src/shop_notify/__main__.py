@@ -76,7 +76,7 @@ def build_notifier(settings: Settings) -> Notifier:
     try:
         renderer = MessageRenderer(
             settings.notify_template_dir,
-            shop_name=settings.etsy_shop_name,
+            shop_name=settings.display_shop_name(),
             language=settings.notify_language,
         )
         if settings.notify_config is not None or settings.notify_urls is not None:
@@ -351,7 +351,7 @@ def build_test_senders(settings: NotifySettings, url: str | None) -> tuple[list[
     """Targets of a test notification: ``url`` only, or all configured ones."""
     renderer = MessageRenderer(
         settings.notify_template_dir,
-        shop_name=settings.etsy_shop_name,
+        shop_name=settings.display_shop_name(),
         language=settings.notify_language,
     )
     senders: list[Sender] = []
