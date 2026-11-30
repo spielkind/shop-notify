@@ -1,10 +1,19 @@
-{% for item in listings %}
+{% for shop, items in groups %}
+{% if groups | length > 1 %}
+{% if not loop.first %}
+
+{% endif %}
+── {{ shop }} ──
+
+{% endif %}
+{% for item in items %}
 {{ item.title }}
 {% set label = item | event_label %}{% if label %}{{ label }} · {% endif %}{% if item.price %}{{ item.price | money }}{{ item | price_note }} · {% endif %}{{ item | when }}
 {{ item.url }}
 {% if not loop.last %}
 
 {% endif %}
+{% endfor %}
 {% endfor %}
 {% if more %}
 

@@ -14,8 +14,21 @@ export interface Messages {
 		listings: string;
 		events: string;
 		polls: string;
+		notifications: string;
+		menu: string;
+		/** Labels of the navigation for wide and for narrow screens. */
+		main: string;
+		mobile: string;
 		logout: string;
 		signedInAs: (user: string) => string;
+	};
+
+	shops: {
+		/** Label of the shop selection. */
+		label: string;
+		all: string;
+		/** A shop configured by ID only. */
+		unnamed: (id: number) => string;
 	};
 
 	footer: {
@@ -44,6 +57,42 @@ export interface Messages {
 		listingsInShop: (n: number) => string;
 		recentEvents: string;
 		allEvents: string;
+		lastSuccess: string;
+		never: string;
+		newThisWeek: string;
+		lastError: string;
+		stale: string;
+		notify: string;
+		notifyUntagged: string;
+		filters: string;
+		noFilters: string;
+		pending: string;
+		interval: string;
+		every: (duration: string) => string;
+		/** Instead of ``every`` for one unit, e.g. "every hour". */
+		everyOne: Record<'minute' | 'hour' | 'day', string>;
+		quota: string;
+		quotaLeft: (remaining: string, limit: string) => string;
+		notPolledYet: string;
+	};
+
+	notifications: {
+		title: string;
+		intro: string;
+		group: string;
+		immediate: string;
+		cadence: string;
+		cadences: Record<'immediate' | 'daily' | 'weekly', string>;
+		nextDigest: string;
+		queued: string;
+		listings: (n: number) => string;
+		failed: string;
+		lastFailure: (time: string) => string;
+		held: string;
+		nextDue: string;
+		nextPoll: string;
+		none: string;
+		waiting: (n: number) => string;
 	};
 
 	listings: {
@@ -73,6 +122,8 @@ export interface Messages {
 		none: string;
 		older: string;
 		newest: string;
+		today: string;
+		yesterday: string;
 	};
 
 	polls: {
@@ -103,6 +154,19 @@ export interface Messages {
 		filteredOut: string;
 		pending: string;
 		history: string;
+		shop: string;
+		priceHistory: string;
+		/** Text alternative of the price chart. */
+		chartDescription: (
+			from: string,
+			lowest: string,
+			highest: string,
+			current: string
+		) => string;
+		lowest: string;
+		highest: string;
+		since: string;
+		noPrice: string;
 		status: Record<'listed' | 'missing' | 'sold_out' | 'gone', string>;
 	};
 
@@ -111,6 +175,7 @@ export interface Messages {
 		listing: string;
 		event: string;
 		details: string;
+		shop: string;
 	};
 
 	/** Names of the recorded events (``listing_events.event``). */

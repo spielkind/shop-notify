@@ -8,15 +8,25 @@ import Events from '../routes/events/+page.svelte';
 import Listing from '../routes/listings/[id]/+page.svelte';
 import Listings from '../routes/listings/+page.svelte';
 import Login from '../routes/login/+page.svelte';
+import Notifications from '../routes/notifications/+page.svelte';
 import Polls from '../routes/polls/+page.svelte';
-import { event, listingPage, poll, storedListing } from './helpers.ts';
+import { event, listingPage, poll, shopHealth, shopInfo, storedListing } from './helpers.ts';
 
 const state = vi.hoisted(() => ({
 	page: { url: new URL('https://shop.example.com/'), status: 200, data: {} as object }
 }));
 vi.mock('$app/state', () => state);
 
-const base = { user: 'admin', language: 'en' as const, timeZone: 'Europe/Berlin' };
+const base = {
+	user: 'admin',
+	language: 'en' as const,
+	timeZone: 'Europe/Berlin',
+	shops: [shopInfo()],
+	shop: null
+};
+/** Two watched shops, the second one configured by ID only. */
+const twoShops = { shops: [shopInfo(), shopInfo({ shop_id: 2, name: null })] };
+const NOW = Date.parse('2026-10-28T12:00:00Z');
 const XSS = '<script>alert(1)</script>';
 
 /** The HTML of a page for ``data`` (and ``form``). */
@@ -43,6 +53,39 @@ describe('layout', () => {
 		expect(body).not.toContain('<footer');
 	});
 
+	it('keeps the selected shop in the navigation and lets it be changed', () => {
+		state.page.url = new URL('https://shop.example.com/events?shop=2&q=x');
+		const data = { ...base, ...twoShops, shop: 2 };
+		const body = render(Layout as never, { props: { data, children } } as never).body;
+		expect(body).toContain('<a href="/listings?shop=2">Listings</a>');
+		expect(body).toContain('<a class="brand" href="/?shop=2">');
+		expect(body).toMatch(/<a href="\/events\?shop=2" aria-current="page">Events<\/a>/);
+		expect(body).toContain('<a href="/notifications?shop=2">Notifications</a>');
+		expect(body).toContain('<nav class="shops tabs" aria-label="Shop">');
+		expect(body).toContain('<a href="/events">All shops</a>');
+		expect(body).toContain('<a href="/events?shop=1">mabgraves</a>');
+		expect(body).toContain('<a href="/events?shop=2" aria-current="true">Shop 2</a>');
+		// the collapsible menu for narrow screens
+		expect(body).toContain('<details class="menu"><summary>Menu</summary>');
+		// two navigations, told apart
+		expect(body).toContain('<nav class="wide" aria-label="Main">');
+		expect(body).toContain('<nav aria-label="Main (menu)">');
+	});
+
+	it('has no shop selection on the notifications page, which is for all shops', () => {
+		state.page.url = new URL('https://shop.example.com/notifications?shop=2');
+		const data = { ...base, ...twoShops, shop: 2 };
+		const body = render(Layout as never, { props: { data, children } } as never).body;
+		expect(body).not.toContain('All shops');
+		expect(body).toContain('<a href="/listings?shop=2">Listings</a>');
+	});
+
+	it('has no shop selection with a single shop', () => {
+		const body = render(Layout as never, { props: { data: base, children } } as never).body;
+		expect(body).not.toContain('All shops');
+		expect(body).toContain('<a href="/listings">Listings</a>');
+	});
+
 	it('shows the deployed version in the footer', () => {
 		const same = { ...base, versions: { ui: '1.9.1', poller: '1.9.1' } };
 		let body = render(Layout as never, { props: { data: same, children } } as never).body;
@@ -64,21 +107,96 @@ describe('layout', () => {
 });
 
 describe('overview', () => {
-	const ok = { status: 'ok', version: '1.6.0', schema_version: 4 };
+	const ok = { status: 'ok', version: '2.0.0', schema_version: 6, last_poll: poll(), shops: [] };
+	const card = (changes = {}) => ({
+		info: shopInfo(),
+		health: shopHealth(),
+		newThisWeek: 4,
+		moreNew: false,
+		...changes
+	});
 
-	it('shows the last poll, the listings in the shop and the recent events', () => {
+	it('shows a card for the shop and the recent events', () => {
 		const body = html(Overview, {
-			health: { ...ok, last_poll: poll({ new: 2, sold_out: 1 }) },
+			health: ok,
+			cards: [
+				card({
+					info: shopInfo({
+						last_poll: poll({ new: 2, sold_out: 1 }),
+						config: { notify: ['family', 'second'], filters: [XSS, 'price <= 150'] },
+						pending: 3
+					})
+				})
+			],
 			events: [event({ title: XSS })],
-			listed: 125
+			now: NOW
 		});
+		expect(body).toContain('<h2>mabgraves</h2>');
+		expect(body).toContain('<dt>Last poll</dt>');
 		expect(body).toContain('28 Oct 2026, 12:00');
+		expect(body).toContain('(1 hour ago)');
 		expect(body).toContain('OK – 125 listings in the shop');
 		expect(body).toContain('(2 new, 1 sold out)');
 		expect(body).toContain('<a href="/listings">125 listings in the shop →</a>');
-		// listing titles are escaped
+		expect(body).toMatch(/New in the last 7 days<\/dt>\s*<dd>\s*4\s*<\/dd>/);
+		expect(body).toMatch(/Notifications waiting<\/dt>\s*<dd>3<\/dd>/);
+		expect(body).toContain('every 5 minutes');
+		expect(body).toContain('4,900 of 5,000');
+		expect(body).toContain('<dd>family, second</dd>');
+		expect(body).toContain('<li>price &lt;= 150</li>');
+		expect(body).not.toContain('No successful poll');
+		expect(body).not.toContain('Last error');
+		// a single shop: no shop column
+		expect(body).not.toContain('<th scope="col">Shop</th>');
+		// listing titles and filters are escaped
 		expect(body).toContain('&lt;script>alert(1)&lt;/script>');
 		expect(body).not.toContain(XSS);
+	});
+
+	it('shows a card per shop, warning about stale ones', () => {
+		const body = html(Overview, {
+			...twoShops,
+			health: ok,
+			cards: [
+				card({ health: shopHealth({ stale: true, error: 'Etsy is down' }), moreNew: true }),
+				card({
+					info: shopInfo({
+						shop_id: 2,
+						name: null,
+						last_poll: null,
+						last_success: null
+					}),
+					health: null
+				})
+			],
+			events: [event()],
+			now: NOW
+		});
+		expect(body).toContain('No successful poll for a while');
+		expect(body).toMatch(/Last error<\/dt>\s*<dd class="error">Etsy is down<\/dd>/);
+		expect(body).toMatch(/<dd>\s*4\+\s*<\/dd>/);
+		expect(body).toContain('<h2>Shop 2</h2>');
+		expect(body).toContain('Not polled yet.');
+		expect(body).toMatch(/Last successful poll<\/dt>\s*<dd>(<!--[^>]*-->)?never/);
+		expect(body).toContain('none – only recipients without shop tags');
+		expect(body).toContain('none – only the global ones');
+		expect(body).toContain('<a href="/listings?shop=2">');
+		// several shops: the shop of each event
+		expect(body).toContain('<th scope="col">Shop</th>');
+		expect(body).toContain('data-label="Shop">mabgraves</td>');
+	});
+
+	it("leaves out what a poll of 1.x didn't record", () => {
+		const old = poll({ interval: null, quota_limit: null, quota_remaining: null });
+		const body = html(Overview, {
+			health: ok,
+			cards: [card({ info: shopInfo({ last_poll: old }), health: null, newThisWeek: null })],
+			events: [],
+			now: NOW
+		});
+		expect(body).toMatch(/New in the last 7 days<\/dt>\s*<dd>\s*–\s*<\/dd>/);
+		expect(body).not.toContain('Poll interval');
+		expect(body).not.toContain('Etsy requests left');
 	});
 
 	it.each([
@@ -90,12 +208,14 @@ describe('overview', () => {
 		[poll({ complete: false, received: null, reported: null }), 'Etsy – 0 of 0 listings'],
 		[poll({ received: null }), 'OK – 0 listings in the shop'],
 		[null, 'hasn’t polled the shop yet']
-	])('shows the state of the last poll %#', (lastPoll, text) => {
+	])('shows the last poll without shops %#', (lastPoll, text) => {
 		const body = html(Overview, {
 			health: { ...ok, last_poll: lastPoll },
+			cards: [],
 			events: [],
-			listed: 0
+			now: NOW
 		});
+		expect(body).toContain('<h2>Last poll</h2>');
 		expect(body).toContain(text);
 		expect(body).toContain('No events match.');
 	});
@@ -103,11 +223,68 @@ describe('overview', () => {
 	it('says when the history is unavailable', () => {
 		const body = html(Overview, {
 			health: { ...ok, status: 'unavailable', last_poll: null },
+			cards: [],
 			events: [],
-			listed: null
+			now: NOW
 		});
 		expect(body).toContain('The history is not available right now');
 		expect(body).not.toContain('Last poll');
+	});
+});
+
+describe('notifications', () => {
+	const group = {
+		name: 'immediate',
+		cadence: 'immediate',
+		next_digest: null,
+		queued: 2,
+		listings: 1,
+		failed: 1,
+		last_failure: '2026-10-28T11:30:00Z',
+		held: 0,
+		next_due: '2026-10-28T11:00:00Z'
+	};
+
+	it('shows the queue per delivery group', () => {
+		const body = html(Notifications, {
+			queue: {
+				groups: [
+					group,
+					{
+						...group,
+						name: 'family',
+						cadence: 'daily',
+						next_digest: '2026-10-29T06:00:00Z',
+						queued: 0,
+						failed: 0,
+						last_failure: null,
+						held: 1,
+						next_due: '2026-10-29T06:00:00Z'
+					},
+					{ ...group, name: 'other', cadence: 'hourly', queued: 0, next_due: null }
+				],
+				waiting: 3
+			},
+			now: NOW
+		});
+		expect(body).toContain('data-label="Group">Immediate</th>');
+		expect(body).toContain('immediately');
+		expect(body).toContain('(1 listing)');
+		expect(body).toContain('data-result="failed">1</span>');
+		expect(body).toContain('last failure 28 Oct 2026, 12:30');
+		expect(body).toContain('with the next poll');
+		expect(body).toContain('>family</th>');
+		expect(body).toContain('daily digest');
+		expect(body).toContain('Next digest:');
+		expect(body).toContain('(in 18 hours)');
+		expect(body).toContain('hourly');
+		expect(body).toContain('3 listings with a notification waiting');
+	});
+
+	it('says when nothing is queued', () => {
+		const body = html(Notifications, { queue: { groups: [], waiting: 0 }, now: NOW });
+		expect(body).toContain('Nothing is queued.');
+		expect(body).not.toContain('notification waiting');
 	});
 });
 
@@ -118,7 +295,8 @@ describe('events', () => {
 		],
 		filter: { event: ['sold_out'], q: 'ring', listingId: 12 },
 		older: '?before=40',
-		newest: '?q=ring'
+		newest: '?q=ring',
+		now: NOW
 	};
 
 	it('shows the events with the filter and links to more', () => {
@@ -132,6 +310,46 @@ describe('events', () => {
 		expect(body).toContain('value="12"');
 		expect(body).toContain('<a href="?before=40">Older events →</a>');
 		expect(body).toContain('<a href="?q=ring">← Newest events</a>');
+		expect(body).toContain('<h2><time datetime="2026-10-28">Today</time></h2>');
+		expect(body).toContain('<a href="/events">Reset</a>');
+		expect(body).not.toContain('name="shop"');
+	});
+
+	it('groups the events by day and filters by shop', () => {
+		const body = html(Events, {
+			...data,
+			...twoShops,
+			shop: 2,
+			events: [
+				event({ id: 3, time: '2026-10-28T08:00:00Z' }),
+				event({ id: 2, time: '2026-10-27T23:30:00Z' }),
+				event({ id: 1, time: '2026-10-20T10:00:00Z', shop_id: null, shop_name: null })
+			]
+		});
+		expect(body).toContain('>Today</time>');
+		// 23:30 UTC is already the next day in Berlin
+		expect(body).not.toContain('>Yesterday</time>');
+		expect(body).toContain('<time datetime="2026-10-20">Tuesday, 20 October 2026</time>');
+		expect(body).toContain('<option value="2" selected="">Shop 2</option>');
+		expect(body).toContain('<a href="/events?shop=2">Reset</a>');
+		expect(body).toContain('<a href="/listings/1001?shop=2">Silver ring</a>');
+		// one shop is selected: no shop column
+		expect(body).not.toContain('<th scope="col">Shop</th>');
+	});
+
+	it('names the shop of each event when showing all shops', () => {
+		const body = html(Events, {
+			...data,
+			...twoShops,
+			events: [
+				event({ id: 2, time: '2026-10-27T10:00:00Z', shop_id: 2, shop_name: null }),
+				event({ id: 1, time: '2026-10-27T09:00:00Z', shop_id: null, shop_name: null })
+			]
+		});
+		expect(body).toContain('>Yesterday</time>');
+		expect(body).toContain('<option value="" selected="">All shops</option>');
+		expect(body).toContain('data-label="Shop">Shop 2</td>');
+		expect(body).toContain('data-label="Shop"></td>');
 	});
 
 	it('says when nothing matches', () => {
@@ -166,6 +384,23 @@ describe('polls', () => {
 		expect(body).toContain('No changes');
 		expect(body).toContain('<a href="/polls">← Newest polls</a>');
 		expect(body).toContain('<a href="?before=1">Older polls →</a>');
+		expect(body).not.toContain('data-label="Shop"');
+	});
+
+	it('names the shop of each poll when showing all shops', () => {
+		const body = html(Polls, {
+			...twoShops,
+			polls: [poll(), poll({ id: 2, shop_id: null, shop_name: null })],
+			older: null,
+			newest: false
+		});
+		expect(body).toContain('data-label="Shop">mabgraves</td>');
+		expect(body).toContain('data-label="Shop"></td>');
+	});
+
+	it('keeps the selected shop', () => {
+		const body = html(Polls, { ...twoShops, shop: 2, polls: [], older: null, newest: true });
+		expect(body).toContain('<a href="/polls?shop=2">← Newest polls</a>');
 	});
 
 	it('says when there are none', () => {
@@ -243,6 +478,40 @@ describe('listings', () => {
 		expect(body).toContain('No listings match.');
 		expect(body).not.toContain('Only the first');
 		expect(body).toContain('name="status" value="gone"');
+		expect(body).not.toContain('name="shop"');
+	});
+
+	it('shows the shop of each listing when showing all shops', () => {
+		const body = html(Listings, {
+			...listingPage([
+				storedListing(),
+				storedListing({ shop_id: null, shop_name: null, status: 'gone' }, 1002),
+				storedListing({ shop_id: null, shop_name: null }, 1003)
+			]),
+			...twoShops,
+			filter: { status: 'all', q: '', sort: 'newest' },
+			sorts,
+			statuses,
+			more: false
+		});
+		expect(body).toContain('<span class="tag shop">mabgraves</span>');
+		expect(body.match(/class="tag shop"/g)).toHaveLength(1);
+		expect(body).toContain('data-status="gone">Gone</span>');
+	});
+
+	it('keeps the selected shop in the search', () => {
+		const body = html(Listings, {
+			...listingPage([storedListing()]),
+			...twoShops,
+			shop: 2,
+			filter: { status: 'listed', q: '', sort: 'newest' },
+			sorts,
+			statuses,
+			more: false
+		});
+		expect(body).toContain('<input type="hidden" name="shop" value="2"/>');
+		expect(body).toContain('<a href="/listings/1001?shop=2">');
+		expect(body).not.toContain('class="tag shop"');
 	});
 });
 
@@ -255,9 +524,31 @@ describe('listing', () => {
 				sold_out_since: '2026-10-27T08:01:00Z',
 				pending: 'restocked'
 			}),
-			events: [event({ event: 'sold_out' })]
+			events: [event({ event: 'sold_out' })],
+			prices: [
+				{
+					time: '2026-10-01T10:00:00Z',
+					price: { amount: 2999, divisor: 100, currency_code: 'EUR' }
+				},
+				{
+					time: '2026-10-10T10:00:00Z',
+					price: { amount: 2499, divisor: 100, currency_code: 'EUR' }
+				}
+			],
+			now: NOW
 		});
 		expect(body).toContain('<h1>Item 1001</h1>');
+		expect(body).toContain('<dt>Shop</dt> <dd>mabgraves</dd>');
+		expect(body).toContain('<h2>Price history</h2>');
+		expect(body).toContain('<title id="price-chart-title">Price history</title>');
+		expect(body).toContain(
+			'Prices since 1 Oct 2026: lowest €24.99, highest €29.99, now €24.99.'
+		);
+		expect(body).toContain('highest €29.99');
+		expect(body).toContain('lowest €24.99');
+		expect(body).toContain('<path class="line" d="M8 28H');
+		expect(body).toContain('<table class="visually-hidden">');
+		expect(body).not.toContain('style=');
 		expect(body).toContain('src="https://i.etsystatic.com/1001/il_570xN.jpg"');
 		expect(body).toContain(
 			'href="https://www.etsy.com/listing/1001/item" rel="noopener noreferrer"'
@@ -281,13 +572,64 @@ describe('listing', () => {
 			price: null,
 			quantity: null
 		};
-		const body = html(Listing, { listing: { ...unsafe, status: 'unknown' }, events: [] });
+		const body = html(Listing, {
+			listing: { ...unsafe, status: 'unknown', shop_id: null, shop_name: null },
+			events: [],
+			prices: [{ time: '2026-10-01T10:00:00Z', price: null }],
+			now: NOW
+		});
+		expect(body).not.toContain('<dt>Shop</dt>');
+		expect(body).not.toContain('Price history');
 		expect(body).not.toContain('<img');
 		expect(body).not.toContain('javascript:');
 		expect(body).not.toContain('View on Etsy');
 		expect(body).toContain('<dt>Filtered out</dt>');
 		expect(body).toContain('data-status="unknown">unknown</span>');
 		expect(body).not.toContain('<dt>Price</dt>');
+	});
+});
+
+describe('price chart', () => {
+	it('draws a single price as a flat line', () => {
+		const body = html(Listing, {
+			listing: storedListing(),
+			events: [],
+			prices: [
+				{
+					time: '2026-10-01T10:00:00Z',
+					price: { amount: 2499, divisor: 100, currency_code: 'EUR' }
+				}
+			],
+			now: NOW
+		});
+		expect(body).toContain('<path class="line" d="M8 80H592"');
+		expect(body).toMatch(/<text class="label"[^>]*>\s*€24.99\s*<\/text>/);
+		expect(body).not.toMatch(/<text[^>]*>\s*lowest/);
+	});
+});
+
+describe('German', () => {
+	it('translates the pages', () => {
+		const body = html(Overview, {
+			language: 'de',
+			health: {
+				status: 'ok',
+				version: '2.0.0',
+				schema_version: 6,
+				last_poll: null,
+				shops: []
+			},
+			cards: [{ info: shopInfo(), health: shopHealth(), newThisWeek: 1, moreNew: false }],
+			events: [],
+			now: NOW
+		});
+		expect(body).toContain('<h1>Übersicht</h1>');
+		expect(body).toContain('28.10.2026, 12:00');
+		expect(body).toContain('vor 1 Stunde');
+		expect(body).toContain('OK – 125 Artikel im Shop');
+		expect(body).toContain('alle 5 Minuten');
+		expect(body).toContain('4.900 von 5.000');
+		expect(body).toContain('Keine passenden Ereignisse.');
 	});
 });
 

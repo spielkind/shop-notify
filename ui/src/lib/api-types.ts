@@ -1,7 +1,7 @@
 // Generated from docs/schema/api.schema.json by 'npm run api-types' - don't edit
 
 /**
- * Responses of the read-only API, schema version 5
+ * Responses of the read-only API, schema version 6
  */
 export interface ShopNotifyAPI {
   [k: string]: unknown;
@@ -26,6 +26,8 @@ export interface Event {
     [k: string]: unknown;
   };
   title: string;
+  shop_id: number | null;
+  shop_name: string | null;
 }
 /**
  * This interface was referenced by `ShopNotifyAPI`'s JSON-Schema
@@ -36,6 +38,23 @@ export interface EventPage {
   next: number | null;
 }
 /**
+ * The queued deliveries of a delivery group; target identities are never exposed.
+ *
+ * This interface was referenced by `ShopNotifyAPI`'s JSON-Schema
+ * via the `definition` "GroupQueue".
+ */
+export interface GroupQueue {
+  name: string;
+  cadence: string;
+  next_digest: string | null;
+  queued: number;
+  listings: number;
+  failed: number;
+  last_failure: string | null;
+  held: number;
+  next_due: string | null;
+}
+/**
  * This interface was referenced by `ShopNotifyAPI`'s JSON-Schema
  * via the `definition` "Health".
  */
@@ -44,6 +63,9 @@ export interface Health {
   version: string;
   schema_version: number;
   last_poll: Poll | null;
+  interval: number | null;
+  quota: Quota | null;
+  shops: ShopHealth[];
   error?: string | null;
 }
 /**
@@ -64,6 +86,35 @@ export interface Poll {
   restocked: number;
   sold_out: number;
   error: string | null;
+  shop_id: number | null;
+  shop_name: string | null;
+  interval: number | null;
+  quota_limit: number | null;
+  quota_remaining: number | null;
+}
+/**
+ * Etsy's daily request quota for the API key, as reported in a poll.
+ *
+ * This interface was referenced by `ShopNotifyAPI`'s JSON-Schema
+ * via the `definition` "Quota".
+ */
+export interface Quota {
+  limit: number;
+  remaining: number;
+  time: string;
+}
+/**
+ * This interface was referenced by `ShopNotifyAPI`'s JSON-Schema
+ * via the `definition` "ShopHealth".
+ */
+export interface ShopHealth {
+  shop_id: number;
+  name: string | null;
+  last_poll: string | null;
+  last_success: string | null;
+  error: string | null;
+  interval: number | null;
+  stale: boolean | null;
 }
 /**
  * Subset of an Etsy v3 ShopListing; only these fields are stored locally.
@@ -111,6 +162,7 @@ export interface ListingCounts {
 export interface ListingDetail {
   listing: StoredListing;
   events: Event[];
+  prices: PricePoint[];
 }
 /**
  * The latest state of a listing as recorded in the database.
@@ -131,6 +183,16 @@ export interface StoredListing {
   pending: string | null;
   image_url: string | null;
   thumbnail_url: string | null;
+  shop_id: number | null;
+  shop_name: string | null;
+}
+/**
+ * This interface was referenced by `ShopNotifyAPI`'s JSON-Schema
+ * via the `definition` "PricePoint".
+ */
+export interface PricePoint {
+  time: string;
+  price: Money | null;
 }
 /**
  * This interface was referenced by `ShopNotifyAPI`'s JSON-Schema
@@ -148,4 +210,43 @@ export interface ListingPage {
 export interface PollPage {
   polls: Poll[];
   next: number | null;
+}
+/**
+ * This interface was referenced by `ShopNotifyAPI`'s JSON-Schema
+ * via the `definition` "Queue".
+ */
+export interface Queue {
+  groups: GroupQueue[];
+  waiting: number;
+}
+/**
+ * The shop's own settings, without URLs or credentials.
+ *
+ * This interface was referenced by `ShopNotifyAPI`'s JSON-Schema
+ * via the `definition` "ShopConfig".
+ */
+export interface ShopConfig {
+  notify: string[];
+  filters: string[];
+}
+/**
+ * This interface was referenced by `ShopNotifyAPI`'s JSON-Schema
+ * via the `definition` "ShopInfo".
+ */
+export interface ShopInfo {
+  shop_id: number;
+  name: string | null;
+  active: boolean;
+  config: ShopConfig;
+  last_poll: Poll | null;
+  last_success: string | null;
+  counts: ListingCounts;
+  pending: number;
+}
+/**
+ * This interface was referenced by `ShopNotifyAPI`'s JSON-Schema
+ * via the `definition` "ShopList".
+ */
+export interface ShopList {
+  shops: ShopInfo[];
 }

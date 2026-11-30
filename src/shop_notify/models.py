@@ -76,6 +76,9 @@ class Listing(BaseModel):
     image_url: str | None = None
     # Set by Shop Notify for listings to notify; not stored
     event: Notice | None = Field(default=None, exclude=True)
+    # Set by Shop Notify from the database for notifications; not stored with the listing
+    shop_id: int | None = Field(default=None, exclude=True)
+    shop_name: str | None = Field(default=None, exclude=True)
 
     @field_validator("price", mode="before")
     @classmethod

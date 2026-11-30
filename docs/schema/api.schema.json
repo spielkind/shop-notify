@@ -33,6 +33,26 @@
         },
         "title": {
           "type": "string"
+        },
+        "shop_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shop_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -41,7 +61,9 @@
         "time",
         "event",
         "details",
-        "title"
+        "title",
+        "shop_id",
+        "shop_name"
       ],
       "title": "Event",
       "type": "object"
@@ -72,6 +94,75 @@
       "title": "EventPage",
       "type": "object"
     },
+    "GroupQueue": {
+      "description": "The queued deliveries of a delivery group; target identities are never exposed.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "cadence": {
+          "type": "string"
+        },
+        "next_digest": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "queued": {
+          "type": "integer"
+        },
+        "listings": {
+          "type": "integer"
+        },
+        "failed": {
+          "type": "integer"
+        },
+        "last_failure": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "held": {
+          "type": "integer"
+        },
+        "next_due": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "cadence",
+        "next_digest",
+        "queued",
+        "listings",
+        "failed",
+        "last_failure",
+        "held",
+        "next_due"
+      ],
+      "title": "GroupQueue",
+      "type": "object"
+    },
     "Health": {
       "properties": {
         "status": {
@@ -93,6 +184,32 @@
             }
           ]
         },
+        "interval": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quota": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Quota"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shops": {
+          "items": {
+            "$ref": "#/$defs/ShopHealth"
+          },
+          "type": "array"
+        },
         "error": {
           "anyOf": [
             {
@@ -109,7 +226,10 @@
         "status",
         "version",
         "schema_version",
-        "last_poll"
+        "last_poll",
+        "interval",
+        "quota",
+        "shops"
       ],
       "title": "Health",
       "type": "object"
@@ -240,11 +360,18 @@
             "$ref": "#/$defs/Event"
           },
           "type": "array"
+        },
+        "prices": {
+          "items": {
+            "$ref": "#/$defs/PricePoint"
+          },
+          "type": "array"
         }
       },
       "required": [
         "listing",
-        "events"
+        "events",
+        "prices"
       ],
       "title": "ListingDetail",
       "type": "object"
@@ -368,6 +495,56 @@
               "type": "null"
             }
           ]
+        },
+        "shop_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shop_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "interval": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quota_limit": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quota_remaining": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -383,7 +560,12 @@
         "filtered",
         "restocked",
         "sold_out",
-        "error"
+        "error",
+        "shop_id",
+        "shop_name",
+        "interval",
+        "quota_limit",
+        "quota_remaining"
       ],
       "title": "Poll",
       "type": "object"
@@ -412,6 +594,251 @@
         "next"
       ],
       "title": "PollPage",
+      "type": "object"
+    },
+    "PricePoint": {
+      "properties": {
+        "time": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "price": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "time",
+        "price"
+      ],
+      "title": "PricePoint",
+      "type": "object"
+    },
+    "Queue": {
+      "properties": {
+        "groups": {
+          "items": {
+            "$ref": "#/$defs/GroupQueue"
+          },
+          "type": "array"
+        },
+        "waiting": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "groups",
+        "waiting"
+      ],
+      "title": "Queue",
+      "type": "object"
+    },
+    "Quota": {
+      "description": "Etsy's daily request quota for the API key, as reported in a poll.",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "remaining": {
+          "type": "integer"
+        },
+        "time": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "limit",
+        "remaining",
+        "time"
+      ],
+      "title": "Quota",
+      "type": "object"
+    },
+    "ShopConfig": {
+      "description": "The shop's own settings, without URLs or credentials.",
+      "properties": {
+        "notify": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "filters": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "notify",
+        "filters"
+      ],
+      "title": "ShopConfig",
+      "type": "object"
+    },
+    "ShopHealth": {
+      "properties": {
+        "shop_id": {
+          "type": "integer"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_poll": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_success": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "interval": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stale": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "shop_id",
+        "name",
+        "last_poll",
+        "last_success",
+        "error",
+        "interval",
+        "stale"
+      ],
+      "title": "ShopHealth",
+      "type": "object"
+    },
+    "ShopInfo": {
+      "properties": {
+        "shop_id": {
+          "type": "integer"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "config": {
+          "$ref": "#/$defs/ShopConfig"
+        },
+        "last_poll": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Poll"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_success": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "counts": {
+          "$ref": "#/$defs/ListingCounts"
+        },
+        "pending": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "shop_id",
+        "name",
+        "active",
+        "config",
+        "last_poll",
+        "last_success",
+        "counts",
+        "pending"
+      ],
+      "title": "ShopInfo",
+      "type": "object"
+    },
+    "ShopList": {
+      "properties": {
+        "shops": {
+          "items": {
+            "$ref": "#/$defs/ShopInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "shops"
+      ],
+      "title": "ShopList",
       "type": "object"
     },
     "StoredListing": {
@@ -507,6 +934,26 @@
               "type": "null"
             }
           ]
+        },
+        "shop_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shop_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -521,12 +968,14 @@
         "filtered",
         "pending",
         "image_url",
-        "thumbnail_url"
+        "thumbnail_url",
+        "shop_id",
+        "shop_name"
       ],
       "title": "StoredListing",
       "type": "object"
     }
   },
   "title": "Shop Notify API",
-  "description": "Responses of the read-only API, schema version 5"
+  "description": "Responses of the read-only API, schema version 6"
 }

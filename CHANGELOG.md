@@ -8,6 +8,76 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-30
+
+Watch several shops in one instance (#7), with a reworked web UI. Existing single-shop
+installations keep working without changes: `.env`, `notify.yml` and `filters.yml` stay
+as they are.
+
+### Upgrading from 1.x
+- The database is upgraded to schema 6 at the first start (backup `<DB_PATH>.bak-v5`);
+  1.x can't read it anymore – to go back, restore the backup (docs/backup.md)
+- Update the poller, API and UI containers together (`docker compose pull && docker
+  compose up -d`)
+
+### Added
+- Several shops in one instance: `ETSY_SHOP_NAME` and `ETSY_SHOP_ID` accept
+  comma-separated lists; `SHOPS_CONFIG` points to a `shops.yml` (see
+  `shops.example.yml`) with per-shop recipients (`notify`: Apprise tags) and filters that
+  apply in addition to the global ones (docs/multiple-shops.md)
+- Targets whose tags no shop names (or without tags) receive all shops; a target with a
+  tag named in a shop's `notify` only the shops naming one of its tags. Digest-group tags
+  can be named too (e.g. `family` gets a daily digest of one shop only); without
+  `shops.yml`, digest groups work as before. Invalid shop settings and unknown tags stop
+  the start; target tags ignored by the routing are warned about
+- Notifications name the shop of each item; summaries of several shops are grouped by
+  shop ("5 new items in 2 shops")
+- The poll interval is lengthened automatically to keep the polls of all shops within
+  80 % of the daily request limit Etsy reports for the API key; the polls are spread over
+  the interval. The healthcheck allows for the longer interval
+- `shop-notify check-filters --shop NAME_OR_ID`; `history` shows the shop of each line
+  when there are several
+- API: `/api/shops` (the shops with their last poll, listing counts and settings
+  summary; `?all=1` includes those no longer watched) and `/api/queue` (queued, failed
+  and held deliveries per delivery group, never the targets themselves)
+- API: `shop=` for `/api/listings`, `/api/events` and `/api/polls`; every listing, event
+  and poll has `shop_id` and `shop_name`, polls also the effective poll interval and
+  Etsy's request quota
+- API: `/api/health` adds `shops` (per watched shop its last (successful) poll, error,
+  interval and whether it is `stale`), `interval` and `quota`; `/api/listings/{id}` adds
+  the price history (`prices`)
+- Web UI: with several shops, a shop selection ("All shops" or one shop, kept as
+  `?shop=` across the pages); listings, events and polls name the shop of each item
+- Web UI: the overview has a card per shop – last (successful) poll, a warning when the
+  shop wasn't polled successfully for a while, last error, listings, new listings of the
+  last 7 days, notifications waiting, effective poll interval, Etsy's requests left and
+  the shop's own recipient tags and filters
+- Web UI: a notifications page with the queue per delivery group (queued, failed, held,
+  next digest and next due), never the recipients
+- Web UI: a price history chart on the page of a listing (without scripts, also as a
+  table for screen readers); the shop of the listing
+- Web UI: events grouped by day (Today, Yesterday, date) and filtered by shop
+- Web UI: German translation (`UI_LANGUAGE=de`)
+- Web UI: on small screens the navigation folds into a menu and tables become cards
+  (still without scripts); long titles wrap
+
+### Changed
+- Database schema 6 (backup `<DB_PATH>.bak-v5`; moving back to 1.x needs it): a `shops`
+  table, and `shop_id` in `listings` and `polls`. Existing data is assigned to the shop
+  the database belonged to. Polls record the effective interval and Etsy's request quota,
+  queued deliveries their failed attempts
+- API: listings, events and polls are those of the watched shops (and of 1.x data not
+  assigned to a shop yet) unless `shop=` asks for a shop no longer watched; the counts of
+  `/api/listings` follow the shop filter. Fields are only added: 1.x clients keep working
+- A database no longer refuses another shop: a newly configured shop is added, and its
+  first poll only records its items (as the first run of a new installation), so adding a
+  shop never floods the targets. Shops no longer configured keep their data; notifications
+  of them still queued are kept but only sent if the shop is configured again (warned
+  about at startup). A shop that no notification target receives is warned about
+- Missing, gone and sold-out tracking, image and state lookups, incomplete responses and
+  the poll log work per shop; a listing is never marked missing because another shop was
+  polled
+
 ## [1.10.0] - 2026-11-30
 
 ### Added
@@ -425,7 +495,8 @@ until it has been verified against the real Etsy API with an approved key.
 
 Original version for the Etsy API v2 (never tagged).
 
-[Unreleased]: https://github.com/spielkind/shop-notify/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/spielkind/shop-notify/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/spielkind/shop-notify/compare/v1.10.0...v2.0.0
 [1.10.0]: https://github.com/spielkind/shop-notify/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/spielkind/shop-notify/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/spielkind/shop-notify/compare/v1.8.2...v1.9.0

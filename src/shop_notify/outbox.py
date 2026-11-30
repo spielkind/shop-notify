@@ -1,8 +1,11 @@
 """Durable, coalescing delivery queue; network I/O never runs in a transaction."""
 
+import json
 import sqlite3
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from shop_notify.models import EVENTS, Listing, Money, Notice
@@ -28,6 +31,8 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
     queued REAL NOT NULL,
     digest_slot REAL,
     quiet_deferred INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    failed REAL,
     PRIMARY KEY (listing_id, target)
 );
 CREATE TABLE IF NOT EXISTS delivery_metadata (key TEXT PRIMARY KEY);
@@ -37,6 +42,92 @@ CREATE TABLE IF NOT EXISTS delivery_schedule (
 );
 """
 
+# Listings whose notifications are held, i.e. kept but neither delivered, re-routed nor
+# finished: those of a shop that is no longer configured, and with several configured
+# shops those without a shop yet (from before schema 6), until a poll assigns one.
+# A shop not registered at all (no row in ``shops``) isn't held.
+HELD = """(
+    ({alias}.shop_id IS NULL AND (SELECT COUNT(*) FROM shops WHERE active = 1) > 1)
+    OR EXISTS (SELECT 1 FROM shops h WHERE h.shop_id = {alias}.shop_id AND h.active = 0)
+)"""
+
+# The listing events a notice of each kind arises from
+_SOURCE_EVENTS = {
+    "new": ("new", "back"),
+    "price_drop": ("price_changed",),
+    "price_rise": ("price_changed",),
+}
+
+
+@dataclass(frozen=True)
+class GroupQueue:
+    """The queued deliveries of a delivery group; target identities are never exposed."""
+
+    name: str
+    """The digest group (an Apprise tag), or ``immediate`` for the targets without one."""
+    cadence: str
+    """``immediate``, ``daily`` or ``weekly``."""
+    next_digest: datetime | None
+    """The next digest slot; None for immediate delivery."""
+    queued: int
+    """Queued deliveries, one per listing and target."""
+    listings: int
+    """Listings with a queued delivery."""
+    failed: int
+    """Queued deliveries that failed at least once and are retried."""
+    last_failure: datetime | None
+    held: int
+    """Queued deliveries held: of shops no longer watched, or of listings without a shop."""
+    next_due: datetime | None
+    """When the earliest of the other queued deliveries is due (sent with the next poll
+    from then on); None if there is none."""
+
+
+def queue_summary(db: sqlite3.Connection) -> list[GroupQueue]:
+    """The queued deliveries per delivery group, the immediate one first."""
+    groups = dict.fromkeys(
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM delivery_groups UNION SELECT group_name FROM notification_outbox "
+            "ORDER BY 1"
+        )
+    )
+    result = []
+    for group in groups:
+        slot, signature = db.execute(
+            """SELECT (SELECT digest_slot FROM delivery_groups WHERE name = ?),
+                      (SELECT signature FROM delivery_schedule WHERE group_name = ?)""",
+            (group, group),
+        ).fetchone()
+        queued, listings, failed, last_failure, held, due = db.execute(
+            f"""SELECT COUNT(*), COUNT(DISTINCT o.listing_id), COALESCE(SUM(o.attempts > 0), 0),
+                      MAX(o.failed), COALESCE(SUM(h.held), 0),
+                      MIN(CASE WHEN NOT h.held THEN MAX(o.queued, COALESCE(o.digest_slot, 0)) END)
+               FROM notification_outbox o JOIN (
+                   SELECT listing_id, {HELD.format(alias="l")} AS held FROM listings l
+               ) h USING (listing_id)
+               WHERE o.group_name = ?""",  # constant condition
+            (group,),
+        ).fetchone()
+        result.append(
+            GroupQueue(
+                name=group or "immediate",
+                cadence=json.loads(signature)[0] if signature else "immediate",
+                next_digest=_time(slot),
+                queued=queued,
+                listings=listings,
+                failed=failed,
+                last_failure=_time(last_failure),
+                held=held,
+                next_due=_time(due),
+            )
+        )
+    return result
+
+
+def _time(value: float | None) -> datetime | None:
+    return None if value is None else datetime.fromtimestamp(value, tz=UTC)
+
 
 class Outbox:
     def __init__(
@@ -45,11 +136,15 @@ class Outbox:
         routes: dict[str, str],
         schedule: Schedule,
         price_change_percent: Decimal = Decimal(5),
+        *,
+        target_shops: Mapping[str, frozenset[int] | None] | None = None,
     ) -> None:
         self.price_change_percent = price_change_percent
         self.db = db
         self.routes = routes
         self.schedule = schedule
+        # The shops each target receives; None (or a target not listed) = all shops
+        self.target_shops = dict(target_shops or {})
         # Without delivery routes (including a first-run-only console) the notices
         # stay in ``listings.pending``; they are queued once a route exists.
         if not routes:
@@ -62,10 +157,15 @@ class Outbox:
             # Removed/reassigned targets must not hold the queue open forever. A change
             # of credentials changes the hashed identity; it never exposes a URL in SQLite.
             removed: dict[int, float] = {}
-            for listing_id, target, group, queued in db.execute(
-                "SELECT listing_id, target, group_name, queued FROM notification_outbox"
+            # The shops of held listings are unknown or not watched: they are re-routed
+            # once they are watched again.
+            for listing_id, target, group, queued, shop_id, held in db.execute(
+                f"""SELECT o.listing_id, o.target, o.group_name, o.queued, l.shop_id,
+                       {HELD.format(alias="l")}
+                   FROM notification_outbox o JOIN listings l USING (listing_id)"""
             ).fetchall():
-                if routes.get(target) != group:
+                routed = held or self.receives(target, shop_id)
+                if routes.get(target) != group or not routed:
                     removed[listing_id] = min(queued, removed.get(listing_id, queued))
                     db.execute(
                         "DELETE FROM notification_outbox WHERE listing_id = ? AND target = ?",
@@ -85,15 +185,50 @@ class Outbox:
             # Notices waiting without any queued delivery: from before the outbox
             # existed, polled while no target was configured, or whose targets were all
             # removed before any delivery - these are queued for the current targets.
+            # Held listings wait until they are watched again.
             for listing_id, notice in db.execute(
-                """SELECT listing_id, pending FROM listings WHERE pending IS NOT NULL
+                f"""SELECT listing_id, pending FROM listings WHERE pending IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM notification_outbox o
-                                   WHERE o.listing_id = listings.listing_id)"""
+                                   WHERE o.listing_id = listings.listing_id)
+                   AND NOT {HELD.format(alias="listings")}"""
             ).fetchall():
                 if listing_id not in delivered:
-                    self.queue(listing_id, [Notice.model_validate_json(notice)])
+                    self.requeue(listing_id, Notice.model_validate_json(notice))
             self.clear_finished()
             db.execute("INSERT OR IGNORE INTO delivery_metadata VALUES ('initialized')")
+
+    def requeue(self, listing_id: int, notice: Notice) -> None:
+        """Queue a waiting notice that lost its queued rows, e.g. while it was held.
+
+        Groups that were notified of it since it arose (its latest event of that kind)
+        don't get it again; a notification recorded without its group (before 1.9)
+        counts for all groups.
+        """
+        events = _SOURCE_EVENTS.get(notice.kind, (notice.kind,))
+        placeholders = ",".join("?" * len(events))
+        groups = {
+            row[0]
+            for row in self.db.execute(
+                f"""SELECT DISTINCT json_extract(details, '$.group') FROM listing_events
+                    WHERE listing_id = ? AND event = 'notified'
+                      AND json_extract(details, '$.kind') = ?
+                      AND time >= COALESCE((SELECT MAX(time) FROM listing_events
+                          WHERE listing_id = ? AND event IN ({placeholders})), 0)
+                """,  # only placeholders are interpolated
+                (listing_id, notice.kind, listing_id, *events),
+            )
+        }
+        if None in groups:
+            return
+        per_group = {
+            group: [] if group in groups else [notice] for group in set(self.routes.values())
+        }
+        self.queue(listing_id, [notice], per_group=per_group)
+
+    def receives(self, target: str, shop_id: int | None) -> bool:
+        """Whether ``target`` receives the notifications of the shop ``shop_id``."""
+        shops = self.target_shops.get(target)
+        return shops is None or shop_id in shops
 
     def _schedule_group(self, group: str, now: float) -> None:
         """Bring the group's digest slot in line with the current schedule."""
@@ -163,6 +298,9 @@ class Outbox:
         per_group: dict[str, list[Notice]] | None = None,
     ) -> None:
         candidates = list(candidates)
+        shop_id = self.db.execute(
+            "SELECT (SELECT shop_id FROM listings WHERE listing_id = ?)", (listing_id,)
+        ).fetchone()[0]
         for group in set(self.routes.values()):
             self._baselines(group, listing_id)
             notices = per_group[group] if per_group is not None else candidates
@@ -170,7 +308,7 @@ class Outbox:
                 continue
             notice = notices[0]
             for target, target_group in self.routes.items():
-                if group != target_group:
+                if group != target_group or not self.receives(target, shop_id):
                     continue
                 row = self.db.execute(
                     "SELECT notice, digest_slot, quiet_deferred FROM notification_outbox "
@@ -192,9 +330,14 @@ class Outbox:
                 )
                 quiet_deferred = bool(row and row[2]) or self.schedule.quiet(time.time())
                 self.db.execute(
-                    """INSERT OR REPLACE INTO notification_outbox
+                    # A coalesced notice keeps the failed attempts of the one it replaces
+                    """INSERT INTO notification_outbox
                        (listing_id, target, group_name, notice, queued, digest_slot, quiet_deferred)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT (listing_id, target) DO UPDATE SET
+                           group_name = excluded.group_name, notice = excluded.notice,
+                           queued = excluded.queued, digest_slot = excluded.digest_slot,
+                           quiet_deferred = excluded.quiet_deferred""",
                     (
                         listing_id,
                         target,
@@ -236,16 +379,23 @@ class Outbox:
                 self.db.execute("UPDATE notification_outbox SET quiet_deferred = 1")
             return {}
         batches: dict[str, list[Listing]] = {}
-        for target, data, notice in self.db.execute(
-            """SELECT o.target, l.result, o.notice
+        for target, data, notice, shop_id, shop_name in self.db.execute(
+            f"""SELECT o.target, l.result, o.notice, l.shop_id, s.name
                FROM notification_outbox o JOIN listings l USING(listing_id)
-               WHERE o.digest_slot IS NULL OR o.digest_slot <= ?
+               LEFT JOIN shops s ON s.shop_id = l.shop_id
+               WHERE (o.digest_slot IS NULL OR o.digest_slot <= ?)
+                 AND NOT {HELD.format(alias="l")}
                ORDER BY o.queued, o.listing_id""",
             (now,),
         ).fetchall():
             item = Listing.model_validate_json(data)
             item.event = Notice.model_validate_json(notice)
-            if self._obsolete_price(item, self.price_change_percent):
+            item.shop_id, item.shop_name = shop_id, shop_name
+            # A target that no longer receives the shop (e.g. the listing's shop was
+            # assigned or watched again since the row was queued) drops the row
+            if not self.receives(target, shop_id) or self._obsolete_price(
+                item, self.price_change_percent
+            ):
                 with self.db:
                     self.db.execute(
                         "DELETE FROM notification_outbox WHERE listing_id = ? AND target = ?",
@@ -287,6 +437,16 @@ class Outbox:
         if item.kind == "price_drop":
             return item.price.value >= old.value
         return item.price.value <= old.value
+
+    def failed(self, target: str, items: Iterable[Listing]) -> None:
+        """Count a failed delivery of the queued ``items`` to ``target``."""
+        with self.db:
+            for item in items:
+                self.db.execute(
+                    "UPDATE notification_outbox SET attempts = attempts + 1, failed = ? "
+                    "WHERE target = ? AND listing_id = ?",
+                    (time.time(), target, item.listing_id),
+                )
 
     def acknowledge(self, target: str, items: Iterable[Listing]) -> None:
         group = self.routes[target]
@@ -349,17 +509,28 @@ class Outbox:
             return
         # Failed rows keep their own due slot. New arrivals belong to the next
         # slot, rather than producing extra digests for already-successful targets.
+        # Held rows (see HELD) aren't delivered, so they wait for the next slot too
+        # instead of making an extra digest once they are released.
         with self.db:
             for group in set(self.routes.values()) & self.schedule.groups.keys():
+                slot = self.schedule.next_slot(group, now)
                 self.db.execute(
                     "UPDATE delivery_groups SET digest_slot = ? "
                     "WHERE name = ? AND digest_slot <= ?",
-                    (self.schedule.next_slot(group, now), group, now),
+                    (slot, group, now),
+                )
+                self.db.execute(
+                    f"""UPDATE notification_outbox SET digest_slot = ?
+                        WHERE group_name = ? AND digest_slot <= ? AND listing_id IN (
+                            SELECT listing_id FROM listings l WHERE {HELD.format(alias="l")})
+                    """,  # constant condition
+                    (slot, group, now),
                 )
 
     def clear_finished(self) -> None:
         self.db.execute(
-            """UPDATE listings SET pending = NULL, filtered = 0
+            f"""UPDATE listings SET pending = NULL, filtered = 0
                WHERE pending IS NOT NULL AND NOT EXISTS
-               (SELECT 1 FROM notification_outbox o WHERE o.listing_id = listings.listing_id)"""
+               (SELECT 1 FROM notification_outbox o WHERE o.listing_id = listings.listing_id)
+               AND NOT {HELD.format(alias="listings")}"""  # constant condition
         )

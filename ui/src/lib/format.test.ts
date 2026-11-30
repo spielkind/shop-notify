@@ -64,7 +64,12 @@ describe('Formatter', () => {
 			filtered: 1,
 			restocked: 0,
 			sold_out: 1,
-			error: null
+			error: null,
+			shop_id: 1,
+			shop_name: 'mabgraves',
+			interval: 300,
+			quota_limit: null,
+			quota_remaining: null
 		};
 		expect(f.pollChanges(poll)).toBe('2 new, 1 sold out, 1 filtered');
 		expect(f.pollChanges({ ...poll, new: 0, filtered: 0, sold_out: 0 })).toBe('');
@@ -99,5 +104,53 @@ describe('safeUrl', () => {
 
 	it('takes other hosts', () => {
 		expect(safeUrl('https://example.org/a', ['example.org'])).toBe('https://example.org/a');
+	});
+});
+
+describe('relative times and days', () => {
+	const now = Date.parse('2026-10-28T12:00:00Z');
+
+	it.each([
+		['2026-10-28T11:59:30Z', '30 seconds ago'],
+		['2026-10-28T11:55:00Z', '5 minutes ago'],
+		['2026-10-28T09:00:00Z', '3 hours ago'],
+		['2026-10-27T12:00:00Z', 'yesterday'],
+		['2026-10-21T12:00:00Z', '7 days ago'],
+		['2026-10-28T12:00:00Z', 'now'],
+		['2026-10-28T14:00:00Z', 'in 2 hours']
+	])('%s is %s', (time, text) => {
+		expect(f.relative(time, now)).toBe(text);
+	});
+
+	it('names today and yesterday in the time zone, also across a month', () => {
+		expect(f.dayLabel('2026-10-28', now)).toBe('Today');
+		expect(f.dayLabel('2026-10-27', now)).toBe('Yesterday');
+		expect(f.dayLabel('2026-10-26', now)).toBe('Monday, 26 October 2026');
+		const first = Date.parse('2026-11-01T10:00:00Z');
+		expect(f.dayLabel('2026-10-31', first)).toBe('Yesterday');
+		expect(f.dayKey('2026-10-31T23:30:00Z')).toBe('2026-11-01');
+		expect(f.date('2026-10-31T10:00:00Z')).toBe('31 Oct 2026');
+		expect(f.number(4900)).toBe('4,900');
+	});
+});
+
+describe('every', () => {
+	it.each([
+		[60, 'every minute'],
+		[300, 'every 5 minutes'],
+		[3600, 'every hour'],
+		[5400, 'every 1.5 hours'],
+		[3 * 86400, 'every 3 days']
+	])('%i seconds: %s', (seconds, text) => {
+		expect(f.every(seconds)).toBe(text);
+	});
+
+	it('is translated', () => {
+		const de = localize({ language: 'de', timeZone: 'UTC' });
+		expect([de.every(60), de.every(3600), de.every(300)]).toEqual([
+			'jede Minute',
+			'stündlich',
+			'alle 5 Minuten'
+		]);
 	});
 });

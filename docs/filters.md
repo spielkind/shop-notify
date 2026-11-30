@@ -126,6 +126,13 @@ In Docker, mount the file like `notify.yml` – in `compose.yaml`:
 
 and set `FILTER_CONFIG=/config/filters.yml` in `.env`.
 
+## Filters per shop
+
+When watching [several shops](multiple-shops.md), each shop in `shops.yml` can have its
+own `filters` with the same rules as `filters.yml`. They apply in addition to the global
+filters above: an item must pass both. `shop-notify check-filters --shop NAME_OR_ID`
+checks with a shop's filters included.
+
 ## Keyword or regular expression?
 
 Use a **keyword** when the text can appear anywhere in the title. Use a **regex** when

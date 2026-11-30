@@ -8,7 +8,7 @@ See ``docs/filters.md``.
 
 import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal, Self
@@ -74,6 +74,10 @@ class Filters:
     exclude: tuple[Rule, ...] = ()
     min_price: Decimal | None = None
     max_price: Decimal | None = None
+    scope: str = ""
+    """Shown before the rules in ``describe``, e.g. the shop they belong to."""
+    also: Filters | None = None
+    """Further filters a listing must pass as well, e.g. those of its shop."""
 
     def __post_init__(self) -> None:
         if (
@@ -87,7 +91,8 @@ class Filters:
 
     @property
     def active(self) -> bool:
-        return bool(self.include or self.exclude) or self.has_price_limits
+        own = bool(self.include or self.exclude) or self.has_price_limits
+        return own or (self.also is not None and self.also.active)
 
     @property
     def has_price_limits(self) -> bool:
@@ -109,7 +114,7 @@ class Filters:
                 return Decision(False, f"price {price} below minimum {self.min_price}")
             if self.max_price is not None and price > self.max_price:
                 return Decision(False, f"price {price} above maximum {self.max_price}")
-        return Decision(True)
+        return self.also.check_title(title, price) if self.also else Decision(True)
 
     def describe(self) -> list[str]:
         """Human-readable summary of the active rules."""
@@ -119,7 +124,15 @@ class Filters:
             parts.append(f"price >= {self.min_price}")
         if self.max_price is not None:
             parts.append(f"price <= {self.max_price}")
-        return parts
+        if self.scope:
+            parts = [f"{self.scope}: {part}" for part in parts]
+        return parts + (self.also.describe() if self.also else [])
+
+    def combine(self, other: Filters, scope: str) -> Filters:
+        """These filters and ``other`` (shown as ``scope``); a listing must pass both."""
+        if not other.active:
+            return self
+        return replace(self, also=replace(other, scope=scope))
 
     def merge(self, other: Filters) -> Filters:
         """Combine two sets of filters; price limits of ``other`` take precedence."""

@@ -11,8 +11,18 @@ export const en: Messages = {
 		listings: 'Listings',
 		events: 'Events',
 		polls: 'Polls',
+		notifications: 'Notifications',
+		menu: 'Menu',
+		main: 'Main',
+		mobile: 'Main (menu)',
 		logout: 'Sign out',
 		signedInAs: (user) => `Signed in as ${user}`
+	},
+
+	shops: {
+		label: 'Shop',
+		all: 'All shops',
+		unnamed: (id) => `Shop ${id}`
 	},
 
 	footer: {
@@ -46,7 +56,47 @@ export const en: Messages = {
 		pollFailed: 'Failed',
 		listingsInShop: (n) => `${plural(n, 'listing', 'listings')} in the shop`,
 		recentEvents: 'Recent events',
-		allEvents: 'All events'
+		allEvents: 'All events',
+		lastSuccess: 'Last successful poll',
+		never: 'never',
+		newThisWeek: 'New in the last 7 days',
+		lastError: 'Last error',
+		stale: 'No successful poll for a while – check the poller.',
+		notify: 'Recipient tags',
+		notifyUntagged: 'none – only recipients without shop tags',
+		filters: 'Own filters',
+		noFilters: 'none – only the global ones',
+		pending: 'Notifications waiting',
+		interval: 'Poll interval',
+		every: (duration) => `every ${duration}`,
+		everyOne: { minute: 'every minute', hour: 'every hour', day: 'every day' },
+		quota: 'Etsy requests left today',
+		quotaLeft: (remaining, limit) => `${remaining} of ${limit}`,
+		notPolledYet: 'Not polled yet.'
+	},
+
+	notifications: {
+		title: 'Notifications',
+		intro: 'Notifications waiting to be sent, per delivery group, for all shops. The recipients themselves are not shown.',
+		group: 'Group',
+		immediate: 'Immediate',
+		cadence: 'Sent',
+		cadences: {
+			immediate: 'immediately',
+			daily: 'daily digest',
+			weekly: 'weekly digest'
+		},
+		nextDigest: 'Next digest',
+		queued: 'Queued',
+		listings: (n) => plural(n, 'listing', 'listings'),
+		failed: 'Failed',
+		lastFailure: (time) => `last failure ${time}`,
+		held: 'Held for their shop',
+		nextDue: 'Next due',
+		nextPoll: 'with the next poll',
+		none: 'Nothing is queued.',
+		waiting: (n) =>
+			`${plural(n, 'listing', 'listings')} with a notification waiting, not queued for any recipient yet.`
 	},
 
 	listings: {
@@ -83,7 +133,9 @@ export const en: Messages = {
 		reset: 'Reset',
 		none: 'No events match.',
 		older: 'Older events',
-		newest: 'Newest events'
+		newest: 'Newest events',
+		today: 'Today',
+		yesterday: 'Yesterday'
 	},
 
 	polls: {
@@ -114,6 +166,14 @@ export const en: Messages = {
 		filteredOut: 'Filtered out',
 		pending: 'Notification waiting',
 		history: 'History',
+		shop: 'Shop',
+		priceHistory: 'Price history',
+		chartDescription: (from, lowest, highest, current) =>
+			`Prices since ${from}: lowest ${lowest}, highest ${highest}, now ${current}.`,
+		lowest: 'lowest',
+		highest: 'highest',
+		since: 'From',
+		noPrice: 'no price',
 		status: {
 			listed: 'In the shop',
 			missing: 'Missing',
@@ -126,7 +186,8 @@ export const en: Messages = {
 		time: 'Time',
 		listing: 'Listing',
 		event: 'Event',
-		details: 'Details'
+		details: 'Details',
+		shop: 'Shop'
 	},
 
 	event: {

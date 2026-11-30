@@ -46,6 +46,11 @@ class Notifier(Protocol):
         """Delivery targets of the outbox and their delivery groups."""
         ...
 
+    @property
+    def tags(self) -> dict[str, frozenset[str]]:
+        """The Apprise tags of each delivery target of ``routes``."""
+        ...
+
     def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
         """Send ``listings`` to one target of ``routes``; False if it failed."""
         ...
@@ -77,6 +82,7 @@ class _Target:
     attachments: bool
     key: str = ""
     group: str = ""
+    tags: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -341,38 +347,71 @@ class MessageRenderer:
         except jinja2.TemplateError as e:
             raise ValueError(f"invalid template: {e}") from e
 
+    def _groups(self, listings: Sequence[Listing]) -> list[tuple[str, list[Listing]]]:
+        """The listings grouped by shop, in the order the shops first appear.
+
+        Each group is named after its shop; listings without a shop (e.g. samples) get
+        the configured name. A single shop without a known name gets "" (templates then
+        say "the shop", as in 1.x); with several, its ID.
+        """
+        groups: dict[int | None, list[Listing]] = {}
+        for item in listings:
+            groups.setdefault(item.shop_id, []).append(item)
+        if len(groups) == 1:
+            [(shop_id, items)] = groups.items()
+            own = items[0].shop_name
+            return [(own or (self._shop_name if shop_id is None else None) or "", items)]
+        return [
+            (_shop_label(items[0]) or self._shop_name or "?", items) for items in groups.values()
+        ]
+
     def render(
         self, listings: Sequence[Listing], *, initial: bool = False, test: bool = False
     ) -> Message:
+        groups = self._groups(listings)
+        names = [name for name, _ in groups if name]
         context = {
             "listings": listings,
-            "shop_name": self._shop_name,
+            "shop_name": ", ".join(names) or (None if groups else self._shop_name),
+            "shop_count": len(groups),
+            "groups": groups,
             "initial": initial,
             "test": test,
         }
         subject = self._env.get_template("subject.txt.j2").render(context).strip()
+        shop_of = {item.listing_id: name or None for name, items in groups for item in items}
         items = tuple(
             ItemMessage(
                 subject=self._env.get_template("item_subject.txt.j2")
-                .render(context, item=item)
+                .render(context, item=item, shop_name=shop_of[item.listing_id])
                 .strip(),
-                text=self._env.get_template("item_body.txt.j2").render(context, item=item).strip(),
+                text=self._env.get_template("item_body.txt.j2")
+                .render(context, item=item, shop_name=shop_of[item.listing_id])
+                .strip(),
                 image_url=item.image_url,
             )
             for item in listings
         )
+        shown = listings[:MAX_SUMMARY_ITEMS]
         return Message(
             subject=subject,
             text=self._env.get_template("body.txt.j2")
             .render(
                 context,
-                listings=listings[:MAX_SUMMARY_ITEMS],
+                listings=shown,
+                groups=self._groups(shown),
                 more=max(len(listings) - MAX_SUMMARY_ITEMS, 0),
             )
             .strip(),
             html=self._env.get_template("body.html.j2").render(context, subject=subject),
             items=items,
         )
+
+
+def _shop_label(item: Listing) -> str | None:
+    if item.shop_name:
+        return item.shop_name
+    return None if item.shop_id is None else f"shop {item.shop_id}"
 
 
 class ConsoleNotifier:
@@ -400,6 +439,10 @@ class ConsoleNotifier:
     @property
     def routes(self) -> dict[str, str]:
         return {} if self._first_run_only else {"console": ""}
+
+    @property
+    def tags(self) -> dict[str, frozenset[str]]:
+        return {target: frozenset() for target in self.routes}
 
     def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
         self.notify(listings)
@@ -430,6 +473,12 @@ class MultiNotifier:
             target: group
             for notifier in self._notifiers
             for target, group in notifier.routes.items()
+        }
+
+    @property
+    def tags(self) -> dict[str, frozenset[str]]:
+        return {
+            target: tags for notifier in self._notifiers for target, tags in notifier.tags.items()
         }
 
     def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
@@ -498,6 +547,7 @@ class AppriseNotifier:
                     attachments=not is_email and bool(service.attachment_support),
                     key=f"{identity}:{duplicate}",
                     group=next(iter(groups), ""),
+                    tags=frozenset(str(tag) for tag in service.tags),
                 )
             )
 
@@ -509,6 +559,10 @@ class AppriseNotifier:
     @property
     def routes(self) -> dict[str, str]:
         return {target.key: target.group for target in self._targets}
+
+    @property
+    def tags(self) -> dict[str, frozenset[str]]:
+        return {target.key: target.tags for target in self._targets}
 
     def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
         return self._send(self._renderer.render(listings), target=target, summary=summary)[0].ok

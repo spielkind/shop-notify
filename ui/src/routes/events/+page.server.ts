@@ -5,7 +5,8 @@ import type { PageServerLoad } from './$types';
 
 const PAGE_SIZE = 50;
 
-export const load: PageServerLoad = async ({ url }) => {
+export const load: PageServerLoad = async ({ url, parent }) => {
+	const { shop } = await parent();
 	const params = url.searchParams;
 	const filter = {
 		event: params
@@ -19,6 +20,7 @@ export const load: PageServerLoad = async ({ url }) => {
 			event: filter.event.join(',') || undefined,
 			q: filter.q || undefined,
 			listing_id: filter.listingId,
+			shop: shop ?? undefined,
 			before: positiveInt(params.get('before')),
 			limit: PAGE_SIZE
 		})
@@ -34,6 +36,7 @@ export const load: PageServerLoad = async ({ url }) => {
 	newest.delete('before');
 	return {
 		events: page.events,
+		now: Date.now(),
 		filter,
 		older,
 		newest: params.has('before') ? `?${newest}` : null

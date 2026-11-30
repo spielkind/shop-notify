@@ -1,7 +1,7 @@
 # Architecture
 
-Shop Notify is a single, long-running Python process. It polls the Etsy Open API,
-remembers which listings it has seen in a local SQLite database and sends new ones to
+Shop Notify is a single, long-running Python process. It polls the Etsy Open API for
+one or [several shops](multiple-shops.md), remembers which listings it has seen in a local SQLite database and sends new ones to
 notification services via [Apprise](https://github.com/caronc/apprise). Optionally, a
 second process serves the recorded history as a [read-only JSON API](api.md), and a
 [web UI](web-ui.md) shows it to signed-in users.
@@ -17,8 +17,9 @@ All modules are in [`src/shop_notify/`](../src/shop_notify):
 
 | Module | Responsibility |
 |---|---|
-| `__main__.py` | Command line (`run`, `run --once`, `healthcheck`, `test-notify`, `history`, `check-filters`, `api`), logging, the poll loop, signal handling |
-| `poller.py` | One poll cycle (`run_once`): fetch the listings, sync them, look up states and images, filter, first-run handling, outbox delivery, quota warning |
+| `__main__.py` | Command line (`run`, `run --once`, `healthcheck`, `test-notify`, `history`, `check-filters`, `api`), logging, the poll loop over all shops, signal handling |
+| `poller.py` | One poll of a shop (`run_once`): fetch the listings, sync them, look up states and images, filter, first-run handling, outbox delivery, quota warning; the effective poll interval within the Etsy quota |
+| `shops.py` | The shops to watch from `ETSY_SHOP_NAME`/`ETSY_SHOP_ID` and `shops.yml`, name lookup, per-shop filters and the shops each target receives (Apprise tags) |
 | `api.py` | Read-only JSON API of the history (`shop-notify api`, see [api.md](api.md)): a small HTTP server from the standard library; every request opens the database read-only |
 | `config.py` | Settings from environment variables and `.env` ([pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/)); credentials are `SecretStr` and never printed |
 | `etsy.py` | `EtsyClient`: HTTP client for the Etsy Open API v3 ([httpx](https://www.python-httpx.org/)) with pagination, retries when rate limited, quota tracking; validates every response |
@@ -42,6 +43,14 @@ The web UI is a separate [SvelteKit](https://svelte.dev/docs/kit) app in [`ui/`]
 | `src/lib/api-types.ts` | Types of the API responses, generated from [`api.schema.json`](schema/api.schema.json) |
 
 ## Data flow of a poll
+
+At startup the configured shops are resolved (names to IDs) and registered in the `shops`
+table (configured ones active, others inactive). Each round polls every active shop once,
+spread evenly over the effective interval: `POLL_INTERVAL`, or longer if the estimated
+requests of a round (one per 100 listings plus one per shop, from each shop's last poll)
+would use more than 80 % of the daily limit Etsy reports (`x-limit-per-day`), doubled
+while the quota left is low (see [multiple-shops.md](multiple-shops.md#requests-and-the-poll-interval)).
+A poll of a shop:
 
 1. `EtsyClient.active_listings` fetches all active listings of the shop, newest first,
    page by page. Each listing is validated on its own; invalid ones are logged and
@@ -69,18 +78,23 @@ The web UI is a separate [SvelteKit](https://svelte.dev/docs/kit) app in [`ui/`]
 4. The listings to notify pass through the [filters](filters.md). Those that don't
    are marked as *filtered*; while they are in the shop they are checked again on
    every poll and notified once they pass (e.g. after a title change).
-5. On the first run (empty database) the new listings are only recorded and printed to
+5. On the first run of a shop (none of its listings known) the new listings are only recorded and printed to
    the console. Otherwise the notification is rendered with the stored images and sent
-   to eligible targets. The durable outbox applies quiet hours and recipient digest
+   to eligible targets – untagged ones and those whose tags the shop names in `notify`.
+   The durable outbox applies quiet hours and recipient digest
    slots (see [notifications.md](notifications.md)). Without any target (e.g.
    `NOTIFY_CONSOLE=false` and no URLs) nothing is delivered: the notifications stay
    queued (and are logged) until a target is configured. Each successful target is
    acknowledged separately; only failed targets retry on the next eligible poll.
    Never-delivered new listings that are gone/sold out are discarded. Delivery is
    not exactly once: a crash between sending and acknowledgement can duplicate it.
-6. The poll is recorded (counts, completeness, changes, errors), a heartbeat file is
-   updated (`healthcheck`) and, under systemd, the watchdog is notified. The process
-   waits `POLL_INTERVAL` seconds and starts again.
+   Each delivery sends everything due, whichever shop it belongs to.
+6. The poll is recorded with its shop (counts, completeness, changes, errors), the
+   heartbeat file is updated with the effective interval (`healthcheck`) and, under
+   systemd, the watchdog is notified. The process waits for the next shop's turn.
+
+Missing and gone listings, incomplete responses, state and image lookups are all scoped
+to the polled shop: a poll never marks the listings of another shop as missing.
 
 The life cycle of a listing:
 
@@ -102,6 +116,8 @@ network file systems such as NFS or SMB.
 
 ```mermaid
 erDiagram
+    shops ||--o{ listings : has
+    shops ||--o{ polls : records
     listings ||--o{ listing_events : has
     listings ||--o{ notification_outbox : queues
     listings ||--o{ recipient_prices : tracks
@@ -113,6 +129,8 @@ erDiagram
         TEXT notice "event and metadata JSON"
         REAL queued "enqueue time"
         REAL digest_slot "assigned slot; retained across retries"
+        INTEGER attempts "failed deliveries so far"
+        REAL failed "time of the last failed delivery"
     }
     recipient_prices {
         INTEGER listing_id PK,FK
@@ -127,8 +145,16 @@ erDiagram
     delivery_metadata {
         TEXT key PK "one-time pending fanout marker"
     }
+    shops {
+        INTEGER shop_id PK "Etsy shop ID"
+        TEXT name "shop name, if configured by name"
+        INTEGER active "1 if configured now"
+        TEXT config "JSON: notify tags and filter summary, no URLs or credentials"
+        INTEGER last_poll "time of the last poll"
+    }
     listings {
-        INTEGER listing_id PK "Etsy listing ID"
+        INTEGER listing_id PK "Etsy listing ID, unique across shops"
+        INTEGER shop_id FK "the shop it was last seen in"
         INTEGER first_seen "first poll that returned it"
         INTEGER last_seen "last poll that returned it"
         INTEGER missing_since "not returned since (complete polls), else NULL"
@@ -164,6 +190,10 @@ erDiagram
         INTEGER restocked
         INTEGER sold_out
         TEXT error "set for failed polls"
+        INTEGER shop_id FK "the polled shop"
+        INTEGER interval "effective poll interval in seconds"
+        INTEGER quota_limit "Etsy's daily request limit, if reported"
+        INTEGER quota_remaining "requests left of it"
     }
 ```
 
@@ -181,7 +211,7 @@ All times are Unix timestamps (UTC). Events:
 | `sold_out`, `inactive`, `expired`, `removed` | Etsy's state of a listing that went missing | – |
 | `restocked` | a sold-out listing is active again | `sold_out_since` |
 | `low_stock` | quantity dropped to `NOTIFY_LOW_STOCK` or below | `quantity` |
-| `price_changed`, `title_changed` | price or title differs from the last poll | `old`, `new` |
+| `price_changed`, `title_changed` | price or title differs from the last poll | `old`, `new`; for prices since 2.0 also `old_price`, `new_price` (amount, divisor, currency) |
 
 **Migrations:** the schema version is stored in `PRAGMA user_version`. On startup an older
 database is upgraded automatically after a backup copy (`<DB_PATH>.bak-v<version>`) was
@@ -199,6 +229,10 @@ waiting without any outbox row (polled while no target was configured) are queue
 as a target exists. 1.9.1 added, without a version bump, `delivery_schedule` (the schedule
 each group's digest slot was computed from, so that changes reschedule it) and
 `store_metadata` (the `shop_id` the database belongs to); both are created on start.
+Version 6 (Shop Notify 2.0) added the `shops` table and `shop_id` in `listings` and
+`polls`; the existing rows get the shop of `store_metadata` (if it is missing, they are
+assigned to the only configured shop at startup, or with several shops to the shop that
+returns them).
 
 ## External interfaces and trust boundaries
 

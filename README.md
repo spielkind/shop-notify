@@ -12,13 +12,14 @@
 [![PyPI](https://img.shields.io/pypi/v/shop-notify)](https://pypi.org/project/shop-notify/)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15766/badge)](https://www.bestpractices.dev/projects/15766)
 
-Shop Notify watches an Etsy shop and tells you – and anyone else you like – as soon as new items appear. Perfect for one-of-a-kind pieces that sell out quickly.
+Shop Notify watches one or more Etsy shops and tells you – and anyone else you like – as soon as new items appear. Perfect for one-of-a-kind pieces that sell out quickly.
 
 - **New items and items back in the shop:** every listing is reported once; if it is gone for more than a day and comes back, you hear about it – with its previous price and when it was last seen.
 - **Any notification channel:** HTML e-mail with item images to as many recipients as you want, push to your phone via ntfy, Telegram, Signal and [100+ more](https://github.com/caronc/apprise/wiki) – also several at once.
 - **More than new items:** optionally back in stock, price drops and increases, sold out and almost sold out – see [events](https://github.com/spielkind/shop-notify/blob/main/docs/events.md).
 - **Only what you care about:** filters by keyword, regular expression or price – e.g. to skip reserved listings.
-- **History at a glance:** an optional web UI with sign-in shows the shop's listings with their pictures, the polls, the events of all listings and each listing's history – see [web UI](https://github.com/spielkind/shop-notify/blob/main/docs/web-ui.md).
+- **Several shops:** watch any number of shops in one instance, each with its own filters and recipients; polling stays within Etsy's rate limit – see [several shops](https://github.com/spielkind/shop-notify/blob/main/docs/multiple-shops.md).
+- **History at a glance:** an optional web UI with sign-in (English or German) shows the shops' listings with their pictures and price history, the polls, the events and the notification queue – see [web UI](https://github.com/spielkind/shop-notify/blob/main/docs/web-ui.md).
 - **Runs unattended:** made for a Raspberry Pi, as a Docker container or systemd service, with health check, watchdog and Etsy rate-limit handling.
 
 ## How it works
@@ -83,9 +84,10 @@ All settings are read from `.env` in the working directory or from environment v
 |---|---|---|
 | `ETSY_API_KEY` | *required* | Keystring of your Etsy app |
 | `ETSY_SHARED_SECRET` | *required* | Shared secret of your Etsy app |
-| `ETSY_SHOP_NAME` | – | Shop to watch, as in `etsy.com/shop/<name>`; the ID is looked up at startup |
-| `ETSY_SHOP_ID` | – | Numeric shop ID, alternative to `ETSY_SHOP_NAME` |
-| `POLL_INTERVAL` | `300` | Seconds between two polls (minimum 10), see [below](#choosing-the-poll-interval) |
+| `ETSY_SHOP_NAME` | – | Shop(s) to watch, as in `etsy.com/shop/<name>`, comma-separated; the IDs are looked up at startup |
+| `ETSY_SHOP_ID` | – | Numeric shop ID(s), comma-separated, alternative to `ETSY_SHOP_NAME` |
+| `SHOPS_CONFIG` | – | Path to a [`shops.yml`](https://github.com/spielkind/shop-notify/blob/main/shops.example.yml) with shops and their own recipients and filters, see [multiple shops](https://github.com/spielkind/shop-notify/blob/main/docs/multiple-shops.md) |
+| `POLL_INTERVAL` | `300` | Seconds between two polls of every shop (minimum 10), see [below](#choosing-the-poll-interval); longer if needed to stay within the Etsy quota |
 | `FORGET_AFTER_HOURS` | `24` | An item counts as gone once it has been missing from the shop this long; if it comes back later, it is notified as back in the shop. Shorter gaps – Etsy's listing index is occasionally incomplete – don't cause a notification |
 | `NOTIFY_EVENTS` | `new,back` | What to notify about: `new`, `back`, `restocked`, `price_drop`, `price_rise`, `sold_out`, `low_stock` – see [events](https://github.com/spielkind/shop-notify/blob/main/docs/events.md) |
 | `NOTIFY_PRICE_CHANGE_PERCENT` | `5` | Minimum price change for `price_drop`/`price_rise` |
@@ -127,7 +129,7 @@ A new Etsy app may make **5,000 requests per day**. Every poll needs one request
 | up to 200 | 2 | ≥ 70 s |
 | up to 500 | 5 | ≥ 3 min |
 
-The default of 5 minutes needs fewer than 300 requests per day for a typical shop. Shop Notify logs a warning when less than 20 % of the daily quota is left, and waits as long as Etsy asks when it answers `429 Too Many Requests`.
+The default of 5 minutes needs fewer than 300 requests per day for a typical shop. Shop Notify logs a warning when less than 20 % of the daily quota is left, and waits as long as Etsy asks when it answers `429 Too Many Requests`. With [several shops](https://github.com/spielkind/shop-notify/blob/main/docs/multiple-shops.md#requests-and-the-poll-interval), it lengthens the interval automatically so that the polls stay within 80 % of the daily limit Etsy reports for your API key.
 
 ### Notifications
 Notifications are sent with [Apprise](https://github.com/caronc/apprise) – e-mail, ntfy, Telegram, Signal and [100+ more](https://github.com/caronc/apprise/wiki). Copy [`notify.example.yml`](https://github.com/spielkind/shop-notify/blob/main/notify.example.yml) to `notify.yml`, adjust it and set `NOTIFY_CONFIG=notify.yml`:

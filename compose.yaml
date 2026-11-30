@@ -12,6 +12,9 @@ services:
       # Filters: create filters.yml (see filters.example.yml) and set
       # FILTER_CONFIG=/config/filters.yml in .env
       # - ./filters.yml:/config/filters.yml:ro
+      # Several shops: create shops.yml (see shops.example.yml) and set
+      # SHOPS_CONFIG=/config/shops.yml in .env
+      # - ./shops.yml:/config/shops.yml:ro
     restart: unless-stopped
     # Runtime hardening: limit what a compromised container could do. The image
     # already runs as a non-root user; /data is the only writable path it needs,
