@@ -1,7 +1,10 @@
 <script lang="ts">
+	import { priceChart } from '#lib/chart.ts';
 	import EventTable from '#lib/components/EventTable.svelte';
+	import PriceChart from '#lib/components/PriceChart.svelte';
 	import { safeUrl } from '#lib/links.ts';
 	import { localize } from '#lib/localize.ts';
+	import { shopName } from '#lib/shops.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -13,6 +16,8 @@
 			? f.t.listing.status[item.status as keyof typeof f.t.listing.status]
 			: item.status
 	);
+	const shop = $derived(shopName(f.t, item));
+	const chart = $derived(priceChart(data.prices, data.now));
 	const times = $derived(
 		[
 			[f.t.listing.firstSeen, item.first_seen],
@@ -38,6 +43,10 @@
 		<h1>{listing.title}</h1>
 		<p><span class="tag" data-status={item.status}>{status}</span></p>
 		<dl>
+			{#if shop}
+				<dt>{f.t.listing.shop}</dt>
+				<dd>{shop}</dd>
+			{/if}
 			{#if listing.price}
 				<dt>{f.t.listing.price}</dt>
 				<dd>{f.money(listing.price)}</dd>
@@ -65,6 +74,11 @@
 		{/if}
 	</div>
 </article>
+
+{#if chart}
+	<h2>{f.t.listing.priceHistory}</h2>
+	<PriceChart {chart} {f} />
+{/if}
 
 <h2>{f.t.listing.history}</h2>
 <EventTable events={data.events} {f} showListing={false} />

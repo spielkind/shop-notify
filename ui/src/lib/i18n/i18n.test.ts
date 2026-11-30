@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { de } from './de.ts';
 import { en } from './en.ts';
 import { isLanguage, LANGUAGES, messages } from './index.ts';
 import { COUNT_KEYS, DETAIL_KEYS, EVENT_NAMES, NOTICE_KINDS } from './types.ts';
 
 describe('languages', () => {
+	it('knows German', () => {
+		expect(isLanguage('de')).toBe(true);
+		expect(messages('de')).toBe(de);
+	});
+
 	it('knows English', () => {
 		expect(isLanguage('en')).toBe(true);
 		expect(isLanguage('xx')).toBe(false);
@@ -21,6 +27,50 @@ describe('languages', () => {
 			expect(() => new Intl.DateTimeFormat(t.locale)).not.toThrow();
 		}
 	);
+
+	/** The keys of the texts, nested ones as "a.b". */
+	function keys(value: object, prefix = ''): string[] {
+		return Object.entries(value).flatMap(([key, item]) =>
+			item && typeof item === 'object' ? keys(item, `${prefix}${key}.`) : [`${prefix}${key}`]
+		);
+	}
+
+	/** Every text function of ``value``, with its key. */
+	function functions(value: object, prefix = ''): [string, (...args: unknown[]) => string][] {
+		return Object.entries(value).flatMap(([key, item]) =>
+			typeof item === 'function'
+				? [[`${prefix}${key}`, item]]
+				: item && typeof item === 'object'
+					? functions(item, `${prefix}${key}.`)
+					: []
+		);
+	}
+
+	it.each(Object.entries(LANGUAGES))('%s has the same texts as English', (_, t) => {
+		expect(keys(t).sort()).toEqual(keys(en).sort());
+	});
+
+	it.each(Object.entries(LANGUAGES))('%s fills in every text', (_, t) => {
+		for (const [key, fn] of functions(t)) {
+			for (const args of [
+				[1, 1, 1, 1],
+				[2, 3, '4', '5'],
+				['a', 'b', 'c', 'd']
+			]) {
+				expect(fn(...args), key).toMatch(/\S/);
+			}
+		}
+		expect(t.footer.versions('2.0.0', '2.0.0')).toBe('Shop Notify 2.0.0');
+		expect(t.footer.versions('2.0.0', null)).toBe('Shop Notify 2.0.0');
+		expect(t.footer.versions('2.0.0', '1.9.0')).toContain('1.9.0');
+	});
+
+	it('translates into German', () => {
+		expect(de.overview.pollOk(1)).toBe('OK – 1 Artikel im Shop');
+		expect(de.login.tooManyAttempts(1)).toContain('in 1 Minute erneut');
+		expect(de.login.tooManyAttempts(15)).toContain('in 15 Minuten erneut');
+		expect(de.notifications.waiting(1234)).toMatch(/^1\.234 Artikel/);
+	});
 
 	it('fills in numbers', () => {
 		expect(en.nav.signedInAs('admin')).toBe('Signed in as admin');

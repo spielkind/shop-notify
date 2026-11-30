@@ -7,3 +7,9 @@ intoto = "intoto"
 # German ("vor 3 Tagen" = "3 days ago")
 vor = "vor"
 Tage = "Tage"
+# German ("alle 5 Minuten" = "every 5 minutes")
+alle = "alle"
+
+[files]
+# German translation of the web UI
+extend-exclude = ["ui/src/lib/i18n/de.ts"]

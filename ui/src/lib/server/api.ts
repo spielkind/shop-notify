@@ -1,4 +1,12 @@
-import type { EventPage, Health, ListingDetail, ListingPage, PollPage } from '../api-types.ts';
+import type {
+	EventPage,
+	Health,
+	ListingDetail,
+	ListingPage,
+	PollPage,
+	Queue,
+	ShopList
+} from '../api-types.ts';
 
 /** The API answered with an error, or couldn't be reached (status 503). */
 export class ApiError extends Error {
@@ -14,6 +22,8 @@ export interface EventQuery {
 	event?: string;
 	q?: string;
 	listing_id?: number;
+	shop?: number;
+	since?: string;
 	before?: number;
 	limit?: number;
 }
@@ -22,6 +32,7 @@ export interface ListingQuery {
 	status?: 'listed' | 'missing' | 'sold_out' | 'gone' | 'all';
 	q?: string;
 	sort?: ListingSort;
+	shop?: number;
 	before?: number;
 	limit?: number;
 }
@@ -38,6 +49,7 @@ export const LISTING_SORTS = [
 export type ListingSort = (typeof LISTING_SORTS)[number];
 
 export interface PollQuery {
+	shop?: number;
 	before?: number;
 	limit?: number;
 }
@@ -100,6 +112,15 @@ export class Api {
 			}
 			throw error;
 		}
+	}
+
+	/** The watched shops only: the UI never shows those no longer watched. */
+	shops(): Promise<ShopList> {
+		return this.#get('/api/shops');
+	}
+
+	queue(): Promise<Queue> {
+		return this.#get('/api/queue');
 	}
 
 	polls(query: PollQuery = {}): Promise<PollPage> {

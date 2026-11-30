@@ -1,5 +1,12 @@
 /** Test data and a context with an in-memory database and a fake API. */
-import type { Event, ListingPage, Poll, StoredListing } from '#lib/api-types.ts';
+import type {
+	Event,
+	ListingPage,
+	Poll,
+	ShopHealth,
+	ShopInfo,
+	StoredListing
+} from '#lib/api-types.ts';
 import { Api } from '#lib/server/api.ts';
 import { loadConfig } from '#lib/server/config.ts';
 import { useContext, type Context } from '#lib/server/context.ts';
@@ -98,4 +105,31 @@ export function storedListing(changes: Partial<StoredListing> = {}, id = 1001): 
 
 export function listingPage(listings: StoredListing[], next: number | null = null): ListingPage {
 	return { listings, counts: { listed: 125, missing: 0, sold_out: 3, gone: 2 }, next };
+}
+
+export function shopInfo(changes: Partial<ShopInfo> = {}): ShopInfo {
+	return {
+		shop_id: 1,
+		name: 'mabgraves',
+		active: true,
+		config: { notify: [], filters: [] },
+		last_poll: poll(),
+		last_success: '2026-10-28T11:00:00Z',
+		counts: { listed: 125, missing: 0, sold_out: 3, gone: 2 },
+		pending: 0,
+		...changes
+	};
+}
+
+export function shopHealth(changes: Partial<ShopHealth> = {}): ShopHealth {
+	return {
+		shop_id: 1,
+		name: 'mabgraves',
+		last_poll: '2026-10-28T11:00:00Z',
+		last_success: '2026-10-28T11:00:00Z',
+		error: null,
+		interval: 300,
+		stale: false,
+		...changes
+	};
 }

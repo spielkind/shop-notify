@@ -2,15 +2,31 @@ import { getContext } from '#lib/server/context.ts';
 import { fromApi } from '#lib/server/load.ts';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async () => {
+const WEEK = 7 * 86400 * 1000;
+/** New listings counted per shop; "500+" beyond. */
+const MAX_NEW = 500;
+
+export const load: PageServerLoad = async ({ parent }) => {
+	const { shops, shop } = await parent();
 	const { api } = getContext();
 	const health = await fromApi(api.health());
+	const now = Date.now();
 	if (health.status !== 'ok') {
-		return { health, events: [], listed: null };
+		return { health, cards: [], events: [], now };
 	}
-	const [events, listings] = await Promise.all([
-		fromApi(api.events({ limit: 10 })),
-		fromApi(api.listings({ limit: 1 }))
+	const selected = shops.filter((item) => shop === null || item.shop_id === shop);
+	const since = new Date(now - WEEK).toISOString().replace(/\.\d+Z$/, 'Z');
+	const [events, ...news] = await Promise.all([
+		fromApi(api.events({ limit: 10, shop: shop ?? undefined })),
+		...selected.map((item) =>
+			fromApi(api.events({ event: 'new', shop: item.shop_id, since, limit: MAX_NEW }))
+		)
 	]);
-	return { health, events: events.events, listed: listings.counts.listed };
+	const cards = selected.map((info, i) => ({
+		info,
+		health: health.shops.find((item) => item.shop_id === info.shop_id) ?? null,
+		newThisWeek: news[i]!.events.length,
+		moreNew: news[i]!.next !== null
+	}));
+	return { health, cards, events: events.events, now };
 };

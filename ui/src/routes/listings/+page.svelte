@@ -2,10 +2,12 @@
 	import { resolve } from '$app/paths';
 	import { safeUrl } from '#lib/links.ts';
 	import { localize } from '#lib/localize.ts';
+	import { shopName } from '#lib/shops.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	const f = $derived(localize(data));
+	const showShop = $derived(data.shops.length > 1 && data.shop === null);
 	const total = $derived(
 		data.counts.listed + data.counts.missing + data.counts.sold_out + data.counts.gone
 	);
@@ -38,6 +40,7 @@
 
 <form method="GET" class="filter">
 	<input type="hidden" name="status" value={data.filter.status} />
+	{#if data.shop !== null}<input type="hidden" name="shop" value={data.shop} />{/if}
 	<label>
 		{f.t.listings.search}
 		<input
@@ -90,8 +93,15 @@
 						<span class="muted">{f.t.listings.inStock(item.listing.quantity)}</span>
 					{/if}
 				</p>
-				{#if item.status !== 'listed'}
-					<p><span class="tag" data-status={item.status}>{label(item.status)}</span></p>
+				{#if item.status !== 'listed' || (showShop && shopName(f.t, item))}
+					<p class="badges">
+						{#if showShop && shopName(f.t, item)}
+							<span class="tag shop">{shopName(f.t, item)}</span>
+						{/if}
+						{#if item.status !== 'listed'}
+							<span class="tag" data-status={item.status}>{label(item.status)}</span>
+						{/if}
+					</p>
 				{/if}
 			</li>
 		{/each}

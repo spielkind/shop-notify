@@ -1,6 +1,6 @@
 # Web UI
 
-A small web interface for the history that Shop Notify records: the last poll at a glance, the listings of the shop with their pictures (searchable and sortable by date, price, title or stock), the events of all listings with filters, the polls, and every listing with its state and history. It only shows data – changing filters or settings is not part of it yet.
+A small web interface for the history that Shop Notify records: the state of each watched shop at a glance, the listings with their pictures (searchable and sortable by date, price, title or stock), the events of all listings with filters, the polls, the notifications waiting to be sent, and every listing with its state, price history and events. It only shows data – changing filters or settings is not part of it yet.
 
 - **Optional:** the poller and the command line work as before without it.
 - **Signed in only:** one or more accounts, managed on the server with `shop-notify-ui`.
@@ -8,6 +8,23 @@ A small web interface for the history that Shop Notify records: the last poll at
 - **Pictures from Etsy:** the browser loads the listing pictures directly from Etsy's image servers (`i.etsystatic.com`, without a referrer) – the only other site the pages contact. The poller looks up the picture of new and changed listings; for a shop it sees for the first time, they appear within a few polls.
 - **Separated:** the UI runs in its own container and reads the history through the [read-only API](api.md), which only it can reach; it never opens the poller's database. Accounts and sessions are kept in the UI's own database.
 - **Version:** the footer shows the deployed version to signed-in users – also the poller's, if it differs (e.g. while only one container was updated).
+
+## Pages
+
+- **Overview:** a card per shop with its last poll (and how long ago it was), the last successful one, a warning if there was none for a while (the same allowance as the poller's healthcheck), the last error, the listings in the shop, the new ones of the last 7 days, the notifications waiting, the effective poll interval, Etsy's requests left for the day, and the shop's own settings from `shops.yml` (recipient tags and filters). Below, the most recent events.
+- **Listings:** cards with picture, price and stock; tabs per status, a title search and the order.
+- **Events:** grouped by day (Today, Yesterday, then the date – in the time zone `TZ`), filtered by event type, title, listing ID and shop.
+- **Polls:** each poll with its result and changes.
+- **Notifications:** per delivery group (immediate, or a [digest group](notifications.md#quiet-hours-and-recipient-digests)) how often it is sent, the next digest, the queued deliveries, failed ones (and the last failure), those held for their shop, and when the next is due; plus the listings with a notification not queued for any recipient yet. The recipients themselves are never shown.
+- **Listing:** its state, shop, times, a price history chart (a step line from the first price until now, with the lowest and highest price; also as a table for screen readers) and all its events.
+
+### Several shops
+
+With [several shops](multiple-shops.md), a selection "All shops / Shop A / Shop B" appears below the navigation. Choosing a shop adds `?shop=ID` to the address; the navigation, filters and further pages keep it, so a link to a page of one shop can be bookmarked. With all shops, the listings, events and polls name the shop of each item. Only the watched shops appear – the data of shops no longer watched is kept by the poller but not shown. With a single shop, there is no selection and the pages look as before.
+
+### Small screens
+
+The pages need no scripts on phones either: the navigation folds into a "Menu" (an HTML `<details>` element), and tables turn into a card per row with the column names as labels.
 
 ```
 Browser ──HTTPS──▶ Caddy, nginx or Apache ──▶ UI ──▶ API (read-only) ──▶ shop-notify.db
@@ -141,7 +158,7 @@ In `.env`; only the UI and Caddy get them – the UI doesn't see the Etsy creden
 | `UI_DOMAIN` | – | Host name of the UI; requests for other names are rejected |
 | `UI_PORT` | `3000` | Port on `127.0.0.1` for your own proxy |
 | `UI_SESSION_DAYS` | `30` | Days a sign-in lasts (1–365) |
-| `UI_LANGUAGE` | `en` | Language of the UI |
+| `UI_LANGUAGE` | `en` | Language of the UI: `en` (English) or `de` (German) |
 | `TZ` | `UTC` | Time zone of the times shown |
 | `UI_PROXY_DEPTH` | `1` | Proxies in front of the UI that add to `X-Forwarded-For` |
 | `UI_DATA_DIR` | `ui-data` (`/data` in the image) | Directory of the UI's database with the accounts and sessions; set by the image, only needed when running the UI without Docker |
@@ -156,7 +173,9 @@ In `.env`; only the UI and Caddy get them – the UI doesn't see the Etsy creden
 
 ## Languages
 
-All texts are in [`ui/src/lib/i18n/`](../ui/src/lib/i18n/): `types.ts` defines every text, `en.ts` has the English ones. To add a language, copy `en.ts` (e.g. to `de.ts`), translate it including `locale`, and add it to `LANGUAGES` in `index.ts`; the type check reports any text that is missing. Then set `UI_LANGUAGE`.
+The UI is available in English (`UI_LANGUAGE=en`, the default) and German (`UI_LANGUAGE=de`); dates, numbers and prices follow the language, times the time zone `TZ`. Messages recorded by the poller, like the error of a poll or a filter of `shops.yml`, are shown as they are.
+
+All texts are in [`ui/src/lib/i18n/`](../ui/src/lib/i18n/): `types.ts` defines every text, `en.ts` and `de.ts` have the English and German ones. To add a language, copy `en.ts` (e.g. to `fr.ts`), translate it including `locale`, and add it to `LANGUAGES` in `index.ts`; the type check reports any text that is missing, and a test checks that every language has the same texts. Then set `UI_LANGUAGE`.
 
 ## Troubleshooting
 

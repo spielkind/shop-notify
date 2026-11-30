@@ -8,8 +8,7 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 
 ## [Unreleased]
 
-2.0.0 (in progress) – watch multiple shops in one instance (#7). The web UI is not
-adapted yet.
+2.0.0 (in progress) – watch multiple shops in one instance (#7).
 
 ### Added
 - Several shops in one instance: `ETSY_SHOP_NAME` and `ETSY_SHOP_ID` accept
@@ -37,6 +36,20 @@ adapted yet.
 - API: `/api/health` adds `shops` (per watched shop its last (successful) poll, error,
   interval and whether it is `stale`), `interval` and `quota`; `/api/listings/{id}` adds
   the price history (`prices`)
+- Web UI: with several shops, a shop selection ("All shops" or one shop, kept as
+  `?shop=` across the pages); listings, events and polls name the shop of each item
+- Web UI: the overview has a card per shop – last (successful) poll, a warning when the
+  shop wasn't polled successfully for a while, last error, listings, new listings of the
+  last 7 days, notifications waiting, effective poll interval, Etsy's requests left and
+  the shop's own recipient tags and filters
+- Web UI: a notifications page with the queue per delivery group (queued, failed, held,
+  next digest and next due), never the recipients
+- Web UI: a price history chart on the page of a listing (without scripts, also as a
+  table for screen readers); the shop of the listing
+- Web UI: events grouped by day (Today, Yesterday, date) and filtered by shop
+- Web UI: German translation (`UI_LANGUAGE=de`)
+- Web UI: on small screens the navigation folds into a menu and tables become cards
+  (still without scripts); long titles wrap
 
 ### Changed
 - Database schema 6 (backup `<DB_PATH>.bak-v5`; moving back to 1.x needs it): a `shops`

@@ -21,6 +21,10 @@ function isOneOf<T extends string>(list: readonly T[], value: string): value is 
 export class Formatter {
 	readonly t: Messages;
 	readonly #dateTime: Intl.DateTimeFormat;
+	readonly #date: Intl.DateTimeFormat;
+	readonly #day: Intl.DateTimeFormat;
+	readonly #dayKey: Intl.DateTimeFormat;
+	readonly #relative: Intl.RelativeTimeFormat;
 
 	constructor(t: Messages, timeZone: string) {
 		this.t = t;
@@ -29,6 +33,77 @@ export class Formatter {
 			timeStyle: 'short',
 			timeZone
 		});
+		this.#date = new Intl.DateTimeFormat(t.locale, { dateStyle: 'medium', timeZone });
+		// Formats the day of a key (see dayLabel), not a point in time
+		this.#day = new Intl.DateTimeFormat(t.locale, { dateStyle: 'full', timeZone: 'UTC' });
+		this.#dayKey = new Intl.DateTimeFormat('en-CA', {
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+			timeZone
+		});
+		this.#relative = new Intl.RelativeTimeFormat(t.locale, { numeric: 'auto' });
+	}
+
+	/** A date without the time. */
+	date(value: string): string {
+		return this.#date.format(Date.parse(value));
+	}
+
+	number(n: number): string {
+		return n.toLocaleString(this.t.locale);
+	}
+
+	/** How long ago (or from now) ``value`` is, e.g. "5 minutes ago", seen at ``now`` (ms). */
+	relative(value: string, now: number): string {
+		const seconds = (Date.parse(value) - now) / 1000;
+		const abs = Math.abs(seconds);
+		const [amount, unit]: [number, Intl.RelativeTimeFormatUnit] =
+			abs < 60
+				? [seconds, 'second']
+				: abs < 3600
+					? [seconds / 60, 'minute']
+					: abs < 86400
+						? [seconds / 3600, 'hour']
+						: [seconds / 86400, 'day'];
+		return this.#relative.format(Math.round(amount), unit);
+	}
+
+	/** The day of ``value`` in the time zone, as YYYY-MM-DD. */
+	dayKey(value: string | number): string {
+		return this.#dayKey.format(typeof value === 'number' ? value : Date.parse(value));
+	}
+
+	/** "Today", "Yesterday" or the date of the day ``key`` (from ``dayKey``), seen at ``now``. */
+	dayLabel(key: string, now: number): string {
+		const today = this.dayKey(now);
+		const [y, m, d] = today.split('-').map(Number) as [number, number, number];
+		const yesterday = new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+		if (key === today) {
+			return this.t.events.today;
+		}
+		if (key === yesterday) {
+			return this.t.events.yesterday;
+		}
+		return this.#day.format(Date.parse(`${key}T12:00:00Z`));
+	}
+
+	/** Events (newest first) grouped by their day in the time zone. */
+	byDay<T extends { time: string }>(
+		events: T[],
+		now: number
+	): { key: string; label: string; events: T[] }[] {
+		const groups: { key: string; label: string; events: T[] }[] = [];
+		for (const event of events) {
+			const key = this.dayKey(event.time);
+			let group = groups.at(-1);
+			if (group?.key !== key) {
+				group = { key, label: this.dayLabel(key, now), events: [] };
+				groups.push(group);
+			}
+			group.events.push(event);
+		}
+		return groups;
 	}
 
 	/** An ISO 8601 time from the API, or seconds since the epoch. */

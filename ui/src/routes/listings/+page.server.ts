@@ -12,13 +12,20 @@ function oneOf<T extends string>(values: readonly T[], value: string | null, fal
 	return (values as readonly (string | null)[]).includes(value) ? (value as T) : fallback;
 }
 
-export const load: PageServerLoad = async ({ url }) => {
+export const load: PageServerLoad = async ({ url, parent }) => {
+	const { shop } = await parent();
 	const params = url.searchParams;
 	const status: Status = oneOf(STATUSES, params.get('status'), 'listed');
 	const sort: ListingSort = oneOf(LISTING_SORTS, params.get('sort'), 'newest');
 	const q = (params.get('q') ?? '').trim().slice(0, 200);
 	const page = await fromApi(
-		getContext().api.listings({ status, q: q || undefined, sort, limit: MAX_LISTINGS })
+		getContext().api.listings({
+			status,
+			q: q || undefined,
+			sort,
+			shop: shop ?? undefined,
+			limit: MAX_LISTINGS
+		})
 	);
 
 	const link = (name: Status) => {
@@ -28,6 +35,9 @@ export const load: PageServerLoad = async ({ url }) => {
 		}
 		if (sort !== 'newest') {
 			query.set('sort', sort);
+		}
+		if (shop !== null) {
+			query.set('shop', String(shop));
 		}
 		return `?${query}`;
 	};

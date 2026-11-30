@@ -11,15 +11,23 @@ import * as listingPage from '../routes/listings/[id]/+page.server.ts';
 import * as listings from '../routes/listings/+page.server.ts';
 import * as login from '../routes/login/+page.server.ts';
 import * as logout from '../routes/logout/+server.ts';
+import * as notifications from '../routes/notifications/+page.server.ts';
 import * as polls from '../routes/polls/+page.server.ts';
 import {
 	event,
 	listingPage as page,
 	poll,
+	shopHealth,
+	shopInfo,
 	storedListing,
 	testContext,
 	type Answer
 } from './helpers.ts';
+
+/** The ``parent`` of a page load: the shops and the selected one from the layout. */
+function parent(shop: number | null = null, shops = [shopInfo()]) {
+	return async () => ({ shops, shop });
+}
 
 const PASSWORD = 'correct horse battery';
 
@@ -210,73 +218,148 @@ describe('handle', () => {
 });
 
 describe('layout', () => {
-	it('passes the user, language, time zone and versions on', async () => {
-		testContext(() => [200, { status: 'ok', version: '1.0.0', schema_version: 5 }]);
-		expect(
-			await call(layout.load, {
-				locals: { user: { id: 1, name: 'admin' }, language: 'en', timeZone: 'UTC' }
+	const locals = { user: { id: 1, name: 'admin' }, language: 'en', timeZone: 'UTC' };
+	const home = new URL('https://shop.example.com/');
+	const second = shopInfo({ shop_id: 2, name: null });
+	const inactive = shopInfo({ shop_id: 3, active: false });
+
+	it('passes the user, language, time zone, versions and watched shops on', async () => {
+		const { requests } = testContext(
+			api({
+				'/api/health': [200, { status: 'ok', version: '1.0.0', schema_version: 5 }],
+				'/api/shops': [200, { shops: [shopInfo(), second, inactive] }]
 			})
-		).toEqual({
+		);
+		expect(await call(layout.load, { locals, url: home })).toEqual({
 			user: 'admin',
 			language: 'en',
 			timeZone: 'UTC',
-			versions: { ui: UI_VERSION, poller: '1.0.0' }
+			versions: { ui: UI_VERSION, poller: '1.0.0' },
+			shops: [shopInfo(), second],
+			shop: null
 		});
 		expect(layout.csr).toBe(false);
+		// never the shops no longer watched
+		expect(requests.map((url) => url.search)).toEqual(['', '']);
 	});
 
-	it('has no poller version while the API is unavailable', async () => {
-		testContext(() => [503, { error: 'no database' }]);
-		const data = await call(layout.load, {
-			locals: { user: { id: 1, name: 'admin' }, language: 'en', timeZone: 'UTC' }
+	it.each([
+		['?shop=2', [shopInfo(), second], 2],
+		['?shop=3', [shopInfo(), second, inactive], null],
+		['?shop=9', [shopInfo(), second], null],
+		['?shop=abc', [shopInfo(), second], null],
+		['?shop=1', [shopInfo()], null]
+	])('selects a watched one of several shops: %s', async (search, shops, expected) => {
+		testContext(
+			api({
+				'/api/health': [200, { status: 'ok', version: '1.0.0', schema_version: 6 }],
+				'/api/shops': [200, { shops }]
+			})
+		);
+		const data = await loaded(layout.load, {
+			locals,
+			url: new URL(`https://shop.example.com/events${search}`)
 		});
-		expect(data).toMatchObject({ versions: { ui: UI_VERSION, poller: null } });
+		expect(data.shop).toBe(expected);
+	});
+
+	it('has no poller version and shops while the API is unavailable', async () => {
+		testContext(() => [503, { error: 'no database' }]);
+		const data = await call(layout.load, { locals, url: home });
+		expect(data).toMatchObject({ versions: { ui: UI_VERSION, poller: null }, shops: [] });
 	});
 
 	it('still renders the page when the API fails otherwise', async () => {
 		testContext(() => [500, { error: 'bug' }]);
-		const data = await call(layout.load, {
-			locals: { user: { id: 1, name: 'admin' }, language: 'en', timeZone: 'UTC' }
-		});
-		expect(data).toMatchObject({ versions: { ui: UI_VERSION, poller: null } });
+		const data = await call(layout.load, { locals, url: home });
+		expect(data).toMatchObject({ versions: { ui: UI_VERSION, poller: null }, shop: null });
 	});
 
-	it('shows no versions to visitors', async () => {
+	it('shows no versions or shops to visitors', async () => {
 		const { requests } = testContext();
 		const data = await call(layout.load, {
-			locals: { user: null, language: 'en', timeZone: 'UTC' }
+			locals: { user: null, language: 'en', timeZone: 'UTC' },
+			url: home
 		});
-		expect(data).toMatchObject({ user: null, versions: null });
+		expect(data).toMatchObject({ user: null, versions: null, shops: [], shop: null });
 		expect(requests).toEqual([]);
 	});
 });
 
 describe('overview', () => {
-	it('shows the last poll, the recent events and the listings in the shop', async () => {
-		const health = { status: 'ok', version: '1.6.0', schema_version: 4, last_poll: poll() };
-		const { requests } = testContext(
-			api({
-				'/api/health': [200, health],
-				'/api/events': [200, { events: [event()], next: null }],
-				'/api/listings': [200, page([])]
-			})
-		);
-		expect(await call(overview.load, {})).toEqual({
+	const NOW = Date.parse('2026-10-28T12:00:00.123Z');
+	const health = {
+		status: 'ok',
+		version: '2.0.0',
+		schema_version: 6,
+		last_poll: poll(),
+		shops: [shopHealth({ stale: true })]
+	};
+
+	it('shows a card per shop and the recent events', async () => {
+		vi.spyOn(Date, 'now').mockReturnValue(NOW);
+		const second = shopInfo({ shop_id: 2, name: 'second' });
+		const { requests } = testContext((url) => {
+			if (url.pathname === '/api/health') {
+				return [200, health];
+			}
+			const shop = url.searchParams.get('shop');
+			const next = shop === '2' ? 5 : null;
+			return [200, { events: shop ? [event()] : [event(), event({ id: 2 })], next }];
+		});
+		const data = await loaded(overview.load, { parent: parent(null, [shopInfo(), second]) });
+		expect(data).toEqual({
 			health,
-			events: [event()],
-			listed: 125
+			cards: [
+				{
+					info: shopInfo(),
+					health: shopHealth({ stale: true }),
+					newThisWeek: 1,
+					moreNew: false
+				},
+				{ info: second, health: null, newThisWeek: 1, moreNew: true }
+			],
+			events: [event(), event({ id: 2 })],
+			now: NOW
 		});
 		expect(requests.map((url) => url.pathname + url.search)).toEqual([
 			'/api/health',
 			'/api/events?limit=10',
-			'/api/listings?limit=1'
+			'/api/events?event=new&shop=1&since=2026-10-21T12%3A00%3A00Z&limit=500',
+			'/api/events?event=new&shop=2&since=2026-10-21T12%3A00%3A00Z&limit=500'
 		]);
+	});
+
+	it('shows only the selected shop', async () => {
+		const second = shopInfo({ shop_id: 2 });
+		const { requests } = testContext(
+			api({
+				'/api/health': [200, health],
+				'/api/events': [200, { events: [], next: null }]
+			})
+		);
+		const data = await loaded(overview.load, { parent: parent(2, [shopInfo(), second]) });
+		expect(data.cards.map((card: { info: { shop_id: number } }) => card.info.shop_id)).toEqual([
+			2
+		]);
+		expect(requests[1]!.search).toBe('?limit=10&shop=2');
 	});
 
 	it('asks for nothing else while the history is unavailable', async () => {
 		const { requests } = testContext(api({ '/api/health': [503, { error: 'No database' }] }));
-		expect(await call(overview.load, {})).toMatchObject({ events: [], listed: null });
+		expect(await loaded(overview.load, { parent: parent() })).toMatchObject({
+			cards: [],
+			events: []
+		});
 		expect(requests).toHaveLength(1);
+	});
+});
+
+describe('notifications', () => {
+	it('shows the queue', async () => {
+		const queue = { groups: [], waiting: 2 };
+		testContext(api({ '/api/queue': [200, queue] }));
+		expect(await loaded(notifications.load, {})).toMatchObject({ queue });
 	});
 });
 
@@ -288,8 +371,10 @@ describe('events', () => {
 		const url = new URL(
 			'https://shop.example.com/events?event=sold_out&event=bogus&q=%20ring%20&listing_id=12&before=50'
 		);
-		const data = await loaded(events.load, { url });
-		expect(requests[0]!.search).toBe('?event=sold_out&q=ring&listing_id=12&before=50&limit=50');
+		const data = await loaded(events.load, { url, parent: parent(1) });
+		expect(requests[0]!.search).toBe(
+			'?event=sold_out&q=ring&listing_id=12&shop=1&before=50&limit=50'
+		);
 		expect(data.filter).toEqual({ event: ['sold_out'], q: 'ring', listingId: 12 });
 		expect(data.older).toBe('?event=sold_out&event=bogus&q=+ring+&listing_id=12&before=40');
 		expect(data.newest).toBe('?event=sold_out&event=bogus&q=+ring+&listing_id=12');
@@ -298,7 +383,8 @@ describe('events', () => {
 	it('has no further pages without a next one', async () => {
 		testContext(api({ '/api/events': [200, { events: [], next: null }] }));
 		const data = await loaded(events.load, {
-			url: new URL('https://shop.example.com/events?listing_id=abc')
+			url: new URL('https://shop.example.com/events?listing_id=abc'),
+			parent: parent()
 		});
 		expect([data.older, data.newest, data.filter.listingId]).toEqual([null, null, undefined]);
 	});
@@ -309,18 +395,28 @@ describe('polls', () => {
 		const { requests } = testContext(
 			api({ '/api/polls': [200, { polls: [poll()], next: 7 }] })
 		);
-		const first = await loaded(polls.load, { url: new URL('https://shop.example.com/polls') });
+		const first = await loaded(polls.load, {
+			url: new URL('https://shop.example.com/polls'),
+			parent: parent()
+		});
 		expect(first).toMatchObject({ older: '?before=7', newest: false });
 		const later = await loaded(polls.load, {
-			url: new URL('https://shop.example.com/polls?before=9')
+			url: new URL('https://shop.example.com/polls?before=9&shop=2'),
+			parent: parent(2)
 		});
-		expect(later.newest).toBe(true);
-		expect(requests.map((url) => url.search)).toEqual(['?limit=100', '?before=9&limit=100']);
+		expect(later).toMatchObject({ older: '?before=7&shop=2', newest: true });
+		expect(requests.map((url) => url.search)).toEqual([
+			'?limit=100',
+			'?shop=2&before=9&limit=100'
+		]);
 	});
 
 	it('has no further page after the last one', async () => {
 		testContext(api({ '/api/polls': [200, { polls: [], next: null }] }));
-		const data = await loaded(polls.load, { url: new URL('https://shop.example.com/polls') });
+		const data = await loaded(polls.load, {
+			url: new URL('https://shop.example.com/polls'),
+			parent: parent()
+		});
 		expect(data.older).toBeNull();
 	});
 
@@ -328,7 +424,7 @@ describe('polls', () => {
 		testContext(api({ '/api/polls': [500, { error: 'Internal error' }] }));
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		const error = await thrown(() =>
-			call(polls.load, { url: new URL('https://shop.example.com/polls') })
+			call(polls.load, { url: new URL('https://shop.example.com/polls'), parent: parent() })
 		);
 		expect(isHttpError(error, 503)).toBe(true);
 	});
@@ -340,14 +436,17 @@ describe('listings', () => {
 			api({ '/api/listings': [200, page([storedListing()], 900)] })
 		);
 		const data = await loaded(listings.load, {
-			url: new URL('https://shop.example.com/listings?status=sold_out&q=ring&sort=price_asc')
+			url: new URL(
+				'https://shop.example.com/listings?status=sold_out&q=ring&sort=price_asc&shop=2'
+			),
+			parent: parent(2)
 		});
-		expect(requests[0]!.search).toBe('?status=sold_out&q=ring&sort=price_asc&limit=500');
+		expect(requests[0]!.search).toBe('?status=sold_out&q=ring&sort=price_asc&shop=2&limit=500');
 		expect(data.filter).toEqual({ status: 'sold_out', q: 'ring', sort: 'price_asc' });
 		expect(data.counts).toEqual({ listed: 125, missing: 0, sold_out: 3, gone: 2 });
 		expect(data.statuses).toContainEqual({
 			name: 'gone',
-			href: '?status=gone&q=ring&sort=price_asc'
+			href: '?status=gone&q=ring&sort=price_asc&shop=2'
 		});
 		expect(data.sorts).toContain('stock');
 		// more than fit on the page
@@ -357,7 +456,8 @@ describe('listings', () => {
 	it('shows the listings in the shop, the newest first, by default', async () => {
 		const { requests } = testContext(api({ '/api/listings': [200, page([])] }));
 		const data = await loaded(listings.load, {
-			url: new URL('https://shop.example.com/listings?status=bogus&sort=bogus')
+			url: new URL('https://shop.example.com/listings?status=bogus&sort=bogus'),
+			parent: parent()
 		});
 		expect(requests[0]!.search).toBe('?status=listed&sort=newest&limit=500');
 		expect([data.filter.status, data.filter.sort, data.more]).toEqual([
@@ -371,9 +471,13 @@ describe('listings', () => {
 
 describe('listing', () => {
 	it('loads a listing with its events', async () => {
-		const detail = { listing: storedListing(), events: [event()] };
+		const detail = { listing: storedListing(), events: [event()], prices: [] };
 		testContext(api({ '/api/listings/1001': [200, detail] }));
-		expect(await call(listingPage.load, { params: { id: '1001' } })).toEqual(detail);
+		vi.spyOn(Date, 'now').mockReturnValue(42);
+		expect(await call(listingPage.load, { params: { id: '1001' } })).toEqual({
+			...detail,
+			now: 42
+		});
 	});
 
 	it.each(['abc', '0', '1234567890123456'])('answers 404 for the ID %s', async (id) => {

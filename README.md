@@ -12,13 +12,14 @@
 [![PyPI](https://img.shields.io/pypi/v/shop-notify)](https://pypi.org/project/shop-notify/)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15766/badge)](https://www.bestpractices.dev/projects/15766)
 
-Shop Notify watches an Etsy shop and tells you – and anyone else you like – as soon as new items appear. Perfect for one-of-a-kind pieces that sell out quickly.
+Shop Notify watches one or more Etsy shops and tells you – and anyone else you like – as soon as new items appear. Perfect for one-of-a-kind pieces that sell out quickly.
 
 - **New items and items back in the shop:** every listing is reported once; if it is gone for more than a day and comes back, you hear about it – with its previous price and when it was last seen.
 - **Any notification channel:** HTML e-mail with item images to as many recipients as you want, push to your phone via ntfy, Telegram, Signal and [100+ more](https://github.com/caronc/apprise/wiki) – also several at once.
 - **More than new items:** optionally back in stock, price drops and increases, sold out and almost sold out – see [events](https://github.com/spielkind/shop-notify/blob/main/docs/events.md).
 - **Only what you care about:** filters by keyword, regular expression or price – e.g. to skip reserved listings.
-- **History at a glance:** an optional web UI with sign-in shows the shop's listings with their pictures, the polls, the events of all listings and each listing's history – see [web UI](https://github.com/spielkind/shop-notify/blob/main/docs/web-ui.md).
+- **Several shops:** watch any number of shops in one instance, each with its own filters and recipients; polling stays within Etsy's rate limit – see [several shops](https://github.com/spielkind/shop-notify/blob/main/docs/multiple-shops.md).
+- **History at a glance:** an optional web UI with sign-in (English or German) shows the shops' listings with their pictures and price history, the polls, the events and the notification queue – see [web UI](https://github.com/spielkind/shop-notify/blob/main/docs/web-ui.md).
 - **Runs unattended:** made for a Raspberry Pi, as a Docker container or systemd service, with health check, watchdog and Etsy rate-limit handling.
 
 ## How it works

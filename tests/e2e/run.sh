@@ -407,4 +407,21 @@ polls=$(docker exec shop-notify-e2e-multi shop-notify history --polls)
 grep -q "SecondShop" <<<"$polls" && grep -q "TestShop" <<<"$polls" \
   || fail "the poll history doesn't name the shops"
 
+# The web UI (still running behind Caddy, reading the same database) shows both shops
+UI=https://localhost:$HTTPS_PORT jar="$WORK/cookies-multi" page="$WORK/page-multi.html"
+[[ $(curl -sk -c "$jar" -o /dev/null -w '%{http_code}' -H 'Accept: text/html' -H "Origin: $UI" \
+  --data-urlencode "username=admin-Caddy" --data-urlencode "password=$UI_PASSWORD" "$UI/login") == 303 ]] \
+  || fail "UI: sign-in failed"
+curl -skf -b "$jar" "$UI/" > "$page" || fail "UI: overview not shown"
+grep -q "<h2>TestShop</h2>" "$page" && grep -q "<h2>SecondShop</h2>" "$page" \
+  || fail "UI: no card per shop"
+grep -q '<a href="/?shop=4712">SecondShop</a>' "$page" || fail "UI: no shop selection"
+curl -skf -b "$jar" "$UI/events?shop=4712" > "$page" || fail "UI: events of a shop not shown"
+grep -q "Gift card for 25 EUR" "$page" && ! grep -q "Handmade test item 6" "$page" \
+  || fail "UI: events not limited to the selected shop"
+# SvelteKit renders the links of the navigation relative to the page ("./listings")
+grep -Eq '<a href="\.?/listings\?shop=4712">' "$page" || fail "UI: the navigation doesn't keep the shop"
+curl -skf -b "$jar" "$UI/notifications" | grep -q "<h1>Notifications</h1>" \
+  || fail "UI: no notification queue"
+
 echo "OK"

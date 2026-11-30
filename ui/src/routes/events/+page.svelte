@@ -3,10 +3,13 @@
 	import EventTable from '#lib/components/EventTable.svelte';
 	import { EVENT_NAMES } from '#lib/i18n/types.ts';
 	import { localize } from '#lib/localize.ts';
+	import { shopName, withShop } from '#lib/shops.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	const f = $derived(localize(data));
+	const several = $derived(data.shops.length > 1);
+	const days = $derived(f.byDay(data.events, data.now));
 </script>
 
 <h1>{f.t.events.title}</h1>
@@ -28,6 +31,19 @@
 			{/each}
 		</div>
 	</fieldset>
+	{#if several}
+		<label>
+			{f.t.shops.label}
+			<select name="shop">
+				<option value="" selected={data.shop === null}>{f.t.shops.all}</option>
+				{#each data.shops as shop (shop.shop_id)}
+					<option value={shop.shop_id} selected={data.shop === shop.shop_id}>
+						{shopName(f.t, shop)}
+					</option>
+				{/each}
+			</select>
+		</label>
+	{/if}
 	<label>
 		{f.t.events.search}
 		<input
@@ -50,15 +66,19 @@
 	</label>
 	<div class="buttons">
 		<button type="submit">{f.t.events.apply}</button>
-		<a href={resolve('/events')}>{f.t.events.reset}</a>
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolved in withShop -->
+		<a href={withShop(resolve('/events'), data.shop)}>{f.t.events.reset}</a>
 	</div>
 </form>
 
-{#if data.events.length}
-	<EventTable events={data.events} {f} />
+{#each days as day (day.key)}
+	<section class="day">
+		<h2><time datetime={day.key}>{day.label}</time></h2>
+		<EventTable events={day.events} {f} showShop={several && data.shop === null} />
+	</section>
 {:else}
 	<p>{f.t.events.none}</p>
-{/if}
+{/each}
 
 <p class="paging">
 	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- only a query string for this page -->

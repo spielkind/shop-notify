@@ -8,5 +8,5 @@ export const load: PageServerLoad = async ({ params }) => {
 	if (id === undefined) {
 		error(404, 'Not found');
 	}
-	return await fromApi(getContext().api.listing(id));
+	return { ...(await fromApi(getContext().api.listing(id))), now: Date.now() };
 };

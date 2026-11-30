@@ -3,40 +3,75 @@
 	import '../app.css';
 	import { page } from '$app/state';
 	import { localize } from '#lib/localize.ts';
+	import { shopName, withShop } from '#lib/shops.ts';
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
 	const f = $derived(localize(data));
-	const links = $derived([
-		{ href: resolve('/'), label: f.t.nav.overview },
-		{ href: resolve('/listings'), label: f.t.nav.listings },
-		{ href: resolve('/events'), label: f.t.nav.events },
-		{ href: resolve('/polls'), label: f.t.nav.polls }
-	]);
+	const links = $derived(
+		[
+			{ path: resolve('/'), label: f.t.nav.overview },
+			{ path: resolve('/listings'), label: f.t.nav.listings },
+			{ path: resolve('/events'), label: f.t.nav.events },
+			{ path: resolve('/polls'), label: f.t.nav.polls },
+			{ path: resolve('/notifications'), label: f.t.nav.notifications }
+		].map((link) => ({ ...link, href: withShop(link.path, data.shop) }))
+	);
+	// The shop selection keeps the page, but not its filters (they may not fit another shop)
+	const shopLinks = $derived(
+		data.shops.length > 1
+			? [
+					{ id: null, label: f.t.shops.all },
+					...data.shops.map((shop) => ({
+						id: shop.shop_id,
+						label: shopName(f.t, shop) as string
+					}))
+				].map((item) => ({ ...item, href: withShop(page.url.pathname, item.id) }))
+			: []
+	);
 </script>
 
 <svelte:head>
 	<title>{f.t.appName}</title>
 </svelte:head>
 
+{#snippet navLinks()}
+	{#each links as link (link.path)}
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolved above -->
+		<a href={link.href} aria-current={page.url.pathname === link.path ? 'page' : undefined}>
+			{link.label}
+		</a>
+	{/each}
+{/snippet}
+
 {#if data.user}
 	<header>
-		<nav>
-			<a class="brand" href={resolve('/')}>{f.t.appName}</a>
-			{#each links as link (link.href)}
-				<a
-					href={link.href}
-					aria-current={page.url.pathname === link.href ? 'page' : undefined}
-				>
-					{link.label}
-				</a>
-			{/each}
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolved in withShop -->
+		<a class="brand" href={withShop(resolve('/'), data.shop)}>{f.t.appName}</a>
+		<nav class="wide">
+			{@render navLinks()}
 		</nav>
+		<details class="menu">
+			<summary>{f.t.nav.menu}</summary>
+			<nav>
+				{@render navLinks()}
+			</nav>
+		</details>
 		<form method="POST" action={resolve('/logout')}>
 			<span class="muted">{f.t.nav.signedInAs(data.user)}</span>
 			<button type="submit">{f.t.nav.logout}</button>
 		</form>
 	</header>
+	{#if shopLinks.length}
+		<nav class="shops tabs" aria-label={f.t.shops.label}>
+			{#each shopLinks as item (item.id)}
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the current page -->
+				<a href={item.href} aria-current={data.shop === item.id ? 'true' : undefined}>
+					{item.label}
+				</a>
+			{/each}
+		</nav>
+	{/if}
 {/if}
 
 <main>
