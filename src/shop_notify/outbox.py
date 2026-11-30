@@ -37,6 +37,22 @@ CREATE TABLE IF NOT EXISTS delivery_schedule (
 );
 """
 
+# Listings whose notifications are held, i.e. kept but neither delivered, re-routed nor
+# finished: those of a shop that is no longer configured, and with several configured
+# shops those without a shop yet (from before schema 6), until a poll assigns one.
+# A shop not registered at all (no row in ``shops``) isn't held.
+HELD = """(
+    ({alias}.shop_id IS NULL AND (SELECT COUNT(*) FROM shops WHERE active = 1) > 1)
+    OR EXISTS (SELECT 1 FROM shops h WHERE h.shop_id = {alias}.shop_id AND h.active = 0)
+)"""
+
+# The listing events a notice of each kind arises from
+_SOURCE_EVENTS = {
+    "new": ("new", "back"),
+    "price_drop": ("price_changed",),
+    "price_rise": ("price_changed",),
+}
+
 
 class Outbox:
     def __init__(
@@ -66,11 +82,15 @@ class Outbox:
             # Removed/reassigned targets must not hold the queue open forever. A change
             # of credentials changes the hashed identity; it never exposes a URL in SQLite.
             removed: dict[int, float] = {}
-            for listing_id, target, group, queued, shop_id in db.execute(
-                """SELECT o.listing_id, o.target, o.group_name, o.queued, l.shop_id
+            # The shops of held listings are unknown or not watched: they are re-routed
+            # once they are watched again.
+            for listing_id, target, group, queued, shop_id, held in db.execute(
+                f"""SELECT o.listing_id, o.target, o.group_name, o.queued, l.shop_id,
+                       {HELD.format(alias="l")}
                    FROM notification_outbox o JOIN listings l USING (listing_id)"""
             ).fetchall():
-                if routes.get(target) != group or not self.receives(target, shop_id):
+                routed = held or self.receives(target, shop_id)
+                if routes.get(target) != group or not routed:
                     removed[listing_id] = min(queued, removed.get(listing_id, queued))
                     db.execute(
                         "DELETE FROM notification_outbox WHERE listing_id = ? AND target = ?",
@@ -90,15 +110,45 @@ class Outbox:
             # Notices waiting without any queued delivery: from before the outbox
             # existed, polled while no target was configured, or whose targets were all
             # removed before any delivery - these are queued for the current targets.
+            # Held listings wait until they are watched again.
             for listing_id, notice in db.execute(
-                """SELECT listing_id, pending FROM listings WHERE pending IS NOT NULL
+                f"""SELECT listing_id, pending FROM listings WHERE pending IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM notification_outbox o
-                                   WHERE o.listing_id = listings.listing_id)"""
+                                   WHERE o.listing_id = listings.listing_id)
+                   AND NOT {HELD.format(alias="listings")}"""
             ).fetchall():
                 if listing_id not in delivered:
-                    self.queue(listing_id, [Notice.model_validate_json(notice)])
+                    self.requeue(listing_id, Notice.model_validate_json(notice))
             self.clear_finished()
             db.execute("INSERT OR IGNORE INTO delivery_metadata VALUES ('initialized')")
+
+    def requeue(self, listing_id: int, notice: Notice) -> None:
+        """Queue a waiting notice that lost its queued rows, e.g. while it was held.
+
+        Groups that were notified of it since it arose (its latest event of that kind)
+        don't get it again; a notification recorded without its group (before 1.9)
+        counts for all groups.
+        """
+        events = _SOURCE_EVENTS.get(notice.kind, (notice.kind,))
+        placeholders = ",".join("?" * len(events))
+        groups = {
+            row[0]
+            for row in self.db.execute(
+                f"""SELECT DISTINCT json_extract(details, '$.group') FROM listing_events
+                    WHERE listing_id = ? AND event = 'notified'
+                      AND json_extract(details, '$.kind') = ?
+                      AND time >= COALESCE((SELECT MAX(time) FROM listing_events
+                          WHERE listing_id = ? AND event IN ({placeholders})), 0)
+                """,  # only placeholders are interpolated
+                (listing_id, notice.kind, listing_id, *events),
+            )
+        }
+        if None in groups:
+            return
+        per_group = {
+            group: [] if group in groups else [notice] for group in set(self.routes.values())
+        }
+        self.queue(listing_id, [notice], per_group=per_group)
 
     def receives(self, target: str, shop_id: int | None) -> bool:
         """Whether ``target`` receives the notifications of the shop ``shop_id``."""
@@ -250,18 +300,22 @@ class Outbox:
             return {}
         batches: dict[str, list[Listing]] = {}
         for target, data, notice, shop_id, shop_name in self.db.execute(
-            """SELECT o.target, l.result, o.notice, l.shop_id, s.name
+            f"""SELECT o.target, l.result, o.notice, l.shop_id, s.name
                FROM notification_outbox o JOIN listings l USING(listing_id)
                LEFT JOIN shops s ON s.shop_id = l.shop_id
                WHERE (o.digest_slot IS NULL OR o.digest_slot <= ?)
-                 AND s.active IS NOT 0 -- shops no longer configured keep their queue
+                 AND NOT {HELD.format(alias="l")}
                ORDER BY o.queued, o.listing_id""",
             (now,),
         ).fetchall():
             item = Listing.model_validate_json(data)
             item.event = Notice.model_validate_json(notice)
             item.shop_id, item.shop_name = shop_id, shop_name
-            if self._obsolete_price(item, self.price_change_percent):
+            # A target that no longer receives the shop (e.g. the listing's shop was
+            # assigned or watched again since the row was queued) drops the row
+            if not self.receives(target, shop_id) or self._obsolete_price(
+                item, self.price_change_percent
+            ):
                 with self.db:
                     self.db.execute(
                         "DELETE FROM notification_outbox WHERE listing_id = ? AND target = ?",
@@ -375,7 +429,8 @@ class Outbox:
 
     def clear_finished(self) -> None:
         self.db.execute(
-            """UPDATE listings SET pending = NULL, filtered = 0
+            f"""UPDATE listings SET pending = NULL, filtered = 0
                WHERE pending IS NOT NULL AND NOT EXISTS
-               (SELECT 1 FROM notification_outbox o WHERE o.listing_id = listings.listing_id)"""
+               (SELECT 1 FROM notification_outbox o WHERE o.listing_id = listings.listing_id)
+               AND NOT {HELD.format(alias="listings")}"""  # constant condition
         )

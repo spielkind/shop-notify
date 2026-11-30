@@ -248,7 +248,10 @@ def run_once(
     check_quota(client)
 
     forget_after = forget_after_hours * 3600
-    first_run = store.is_empty(shop_id)
+    # Listings of an earlier version without a shop are known: not a first run then
+    first_run = store.is_empty(shop_id) and not store.unassigned(
+        [item.listing_id for item in listings]
+    )
     result = store.sync(
         listings,
         shop_id=shop_id,

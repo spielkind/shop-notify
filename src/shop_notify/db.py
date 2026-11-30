@@ -527,6 +527,15 @@ class ListingStore:
         query = f"SELECT 1 FROM listings WHERE {scope} LIMIT 1"  # constant condition
         return self._db.execute(query, params).fetchone() is None
 
+    def unassigned(self, listing_ids: Collection[int]) -> bool:
+        """Whether any of these listings is known without a shop (from before schema 6)."""
+        placeholders = ",".join("?" * len(listing_ids))
+        query = (
+            "SELECT 1 FROM listings WHERE shop_id IS NULL "
+            f"AND listing_id IN ({placeholders}) LIMIT 1"  # only placeholders
+        )
+        return self._db.execute(query, tuple(listing_ids)).fetchone() is not None
+
     def sync(
         self,
         listings: Iterable[Listing],
@@ -580,6 +589,7 @@ class ListingStore:
                             "UPDATE listings SET shop_id = ? WHERE listing_id = ?",
                             (shop_id, item.listing_id),
                         )
+                        self._release(item.listing_id)
                     kind = self._update(item, row, now)
                     if kind == "back":
                         result.back += 1
@@ -605,6 +615,17 @@ class ListingStore:
         result.refilter = [item for item in result.refilter if item.listing_id in present]
         result.refilter.sort(key=lambda item: position[item.listing_id])
         return result
+
+    def _release(self, listing_id: int) -> None:
+        """Queue a held notice (see ``outbox.HELD``) of a listing that just got its shop."""
+        row = self._db.execute(
+            """SELECT pending FROM listings WHERE listing_id = ? AND pending IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM notification_outbox o
+                               WHERE o.listing_id = listings.listing_id)""",
+            (listing_id,),
+        ).fetchone()
+        if row is not None:
+            self.outbox.requeue(listing_id, Notice.model_validate_json(row[0]))
 
     def pending(self, order: Sequence[Listing] = (), shop_id: int | None = None) -> list[Listing]:
         """The listings with a queued notification, in the given order, others last.
@@ -974,7 +995,7 @@ class ListingStore:
         if unassigned:
             log.warning(
                 "%d listing(s) of an earlier version don't belong to a shop yet - they are "
-                "assigned once seen in one of the shops",
+                "assigned once seen in one of the shops; their notifications wait until then",
                 unassigned,
             )
 

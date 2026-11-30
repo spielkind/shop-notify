@@ -611,3 +611,130 @@ def test_a_shop_no_longer_configured_keeps_its_queue(
         store.register_shops([Shop(7), Shop(42)])
         outbox = store.configure_delivery({"t": ""}, Schedule())
         assert [item.listing_id for item in outbox.ready(time.time())["t"]] == [1]
+
+
+def _as_version_5(path: Path, shop_id: int | None) -> None:
+    """Turn the database into one of version 1.x for ``shop_id`` (None: not recorded)."""
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DROP INDEX listings_shop")
+        db.execute("DROP TABLE shops")
+        for table in ("listings", "polls"):
+            db.execute(f"ALTER TABLE {table} DROP COLUMN shop_id")
+        if shop_id is not None:
+            db.execute("INSERT INTO store_metadata VALUES ('shop_id', ?)", (str(shop_id),))
+        db.execute("PRAGMA user_version = 5")
+
+
+def _ready(store: ListingStore) -> dict[str, list[int]]:
+    batches = store.outbox.ready(time.time())
+    return {target: [item.listing_id for item in items] for target, items in batches.items()}
+
+
+def test_notices_of_a_removed_shop_are_held_until_it_is_watched_again(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "test.db"
+    routes = {"a": "", "b": ""}
+    with ListingStore(path) as store:
+        store.register_shops([Shop(1), Shop(2)])
+        store.configure_delivery(routes, Schedule(), {"a": frozenset({1}), "b": frozenset({2})})
+        store.sync([make_listing(10)], shop_id=2)
+    # Shop 2 is removed: every target has tags, none of them selects shop 2 any more
+    for _ in range(2):
+        with ListingStore(path) as store:
+            store.register_shops([Shop(1)])
+            store.configure_delivery(routes, Schedule(), {"a": frozenset({1}), "b": frozenset({1})})
+            assert _ready(store) == {}
+            assert [item.listing_id for item in store.pending()] == [10]
+    assert "shop 2 is no longer configured: 1 notification(s) of it stay queued" in caplog.text
+    # Watched again, now by "a" only
+    with ListingStore(path) as store:
+        store.register_shops([Shop(1), Shop(2)])
+        store.configure_delivery(routes, Schedule(), {"a": frozenset({1, 2}), "b": frozenset({1})})
+        assert _ready(store) == {"a": [10]}
+
+
+def test_a_held_row_for_a_target_that_no_longer_receives_the_shop_is_dropped(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "test.db"
+    with ListingStore(path) as store:
+        store.register_shops([Shop(1)])
+        outbox = store.configure_delivery({"a": "", "b": ""}, Schedule())
+        store.sync([make_listing(10)], shop_id=1)
+        outbox.target_shops = {"b": frozenset({2})}
+        assert _ready(store) == {"a": [10]}
+
+
+def test_listings_without_a_shop_are_held_until_a_poll_assigns_one(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    with ListingStore(path) as store:
+        store.configure_delivery({"t": ""}, Schedule())
+        store.sync([make_listing(1, "Mug"), make_listing(2, "Vase")])
+    _as_version_5(path, None)
+    notifier = Recorder()
+    routes = {"all": None, "two": frozenset({2})}
+    with ListingStore(path) as store:
+        store.register_shops([Shop(1), Shop(2)])
+        store.configure_delivery(notifier.routes, Schedule(), routes)
+        assert _ready(store) == {}
+        assert len(store.pending()) == 2
+
+        client = _client({2: [make_listing(1, "Mug"), make_listing(2, "Vase")]})
+        only_mugs = Filters(include=(Rule.keyword("mug"),))
+        sent = poller.run_once(client, store, notifier, 2, filters=only_mugs, target_shops=routes)
+        assert sent == 1  # not a first run: the listings were known
+        assert notifier.sent == {"all": [[1]], "two": [[1]]}
+        assert store.listing(2).filtered  # type: ignore[union-attr]
+
+
+def test_with_one_shop_listings_without_a_shop_are_its_own(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    with ListingStore(path) as store:
+        store.configure_delivery({"t": ""}, Schedule())
+        store.sync([make_listing(1)])
+    _as_version_5(path, None)
+    with ListingStore(path) as store:
+        store.register_shops([Shop(5)])
+        store.configure_delivery({"t": ""}, Schedule())
+        assert _ready(store) == {"t": [1]}
+        assert store.listing_shops([1]) == {1: 5}
+
+
+def test_a_shop_watched_again_doesnt_notify_a_group_twice(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    both = {"a": "", "b": "d"}
+    with ListingStore(path) as store:
+        store.register_shops([Shop(1), Shop(2)])
+        outbox = store.configure_delivery(both, Schedule())
+        store.sync([make_listing(10)], shop_id=2)
+        [item] = outbox.ready(time.time())["a"]
+        outbox.acknowledge("a", [item])  # "b" failed
+    # Shop 2 removed, and target "b" too: its row goes, the notice is held
+    with ListingStore(path) as store:
+        store.register_shops([Shop(1)])
+        store.configure_delivery({"a": ""}, Schedule())
+        assert _ready(store) == {}
+    # Both back: only "b" (group "d") still needs it
+    with ListingStore(path) as store:
+        store.register_shops([Shop(1), Shop(2)])
+        store.configure_delivery(both, Schedule())
+        assert _ready(store) == {"b": [10]}
+
+
+def test_a_notification_without_its_group_counts_for_all_groups(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    with ListingStore(path) as store:
+        store.register_shops([Shop(2)])
+        store.sync([make_listing(10)], shop_id=2)
+        store._db.execute(
+            "INSERT INTO listing_events (listing_id, time, event, details) "
+            """VALUES (10, ?, 'notified', '{"kind": "new"}')""",
+            (int(time.time()) + 1,),
+        )
+        store._db.commit()
+    with ListingStore(path) as store:
+        store.register_shops([Shop(2)])
+        store.configure_delivery({"a": ""}, Schedule())
+        assert _ready(store) == {}
+        assert store.pending() == []

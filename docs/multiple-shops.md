@@ -158,13 +158,17 @@ plus a minute after the last successful poll of any shop.
 - **Removing a shop:** it is no longer polled; its listings and history stay in the
   database (the `shops` table marks it inactive). Notifications of it that were still
   queued stay queued but aren't sent while it isn't configured – a warning at startup
-  says how many; they are sent if it is added again. The same applies to the shop of a
+  says how many; they are sent if it is added again, to the targets that receive it
+  then. The same applies to the shop of a
   1.x database when another shop is configured instead.
 - **Adding it again:** its listings are known, so there is no first run; changes since
   the last poll are notified as usual (e.g. items that came back).
 
 A database of version 1.x belongs to one shop; the upgrade assigns its listings and polls
-to that shop. Etsy listing IDs are unique across shops, so a listing that moves to another
+to that shop. If it doesn't know its shop (it never ran 1.9.1 or later), its listings
+belong to the only configured shop; with several shops, each listing is assigned when a
+shop returns it, and its waiting notifications are held until then and then go through
+that shop's filters and targets (that poll isn't a first run). Etsy listing IDs are unique across shops, so a listing that moves to another
 watched shop is simply moved (logged).
 
 ## History
