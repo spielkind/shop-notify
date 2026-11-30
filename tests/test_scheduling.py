@@ -13,6 +13,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from shop_notify import __main__ as cli
+from shop_notify import poller
 from shop_notify.config import NotifySettings, Settings
 from shop_notify.db import SCHEMA_VERSION, EventSettings, ListingStore
 from shop_notify.etsy import EtsyClient
@@ -178,7 +179,7 @@ def test_quiet_digest_current_data_and_restart(tmp_path: Path, sent: list[dict[s
     start = timestamp("2026-10-25T23:00")  # Sunday
     with patch("time.time", return_value=start), ListingStore(path) as store:
         assert (
-            cli.run_once(
+            poller.run_once(
                 client([priced(30)]), store, notifier, 1, notify_existing=True, schedule=schedule
             )
             == 0
@@ -188,13 +189,13 @@ def test_quiet_digest_current_data_and_restart(tmp_path: Path, sent: list[dict[s
         patch("time.time", return_value=timestamp("2026-10-26T08:00")),
         ListingStore(path) as store,
     ):
-        assert cli.run_once(client([priced(20)]), store, notifier, 1, schedule=schedule) == 0
+        assert poller.run_once(client([priced(20)]), store, notifier, 1, schedule=schedule) == 0
     assert not sent
     with (
         patch("time.time", return_value=timestamp("2026-10-26T09:00")),
         ListingStore(path) as store,
     ):
-        assert cli.run_once(client([priced(18)]), store, notifier, 1, schedule=schedule) == 1
+        assert poller.run_once(client([priced(18)]), store, notifier, 1, schedule=schedule) == 1
         assert not store.pending()
         assert store.outbox is not None
         assert all(p.value == 18 for p in store.outbox.prices(1).values() if p)
@@ -239,7 +240,9 @@ def test_quiet_immediate_delivery_is_summary_after_restart_with_attachments(
         ListingStore(path, events=events) as store,
     ):
         assert (
-            cli.run_once(client([priced(30), priced(40, 2)]), store, notifier, 1, schedule=schedule)
+            poller.run_once(
+                client([priced(30), priced(40, 2)]), store, notifier, 1, schedule=schedule
+            )
             == 2
         )
 
@@ -254,7 +257,7 @@ def test_ordinary_immediate_delivery_keeps_per_item_messages(
     notifier._targets[0].apprise[0].attachment_support = True
     with ListingStore(tmp_path / "test.db") as store:
         assert (
-            cli.run_once(
+            poller.run_once(
                 client([priced(30), priced(40, 2)]),
                 store,
                 notifier,
@@ -283,7 +286,7 @@ def test_partial_failure_retries_only_failed_after_restart(
         patch.object(notifier, "deliver", side_effect=[True, False]) as send,
     ):
         with pytest.raises(NotificationError, match="1 target"):
-            cli.run_once(
+            poller.run_once(
                 client([priced(30)]), store, notifier, 1, notify_existing=True, schedule=schedule
             )
         failed_key = send.call_args_list[-1].args[0]
@@ -291,14 +294,15 @@ def test_partial_failure_retries_only_failed_after_restart(
     # Disabling all routes must also preserve an already-initialized retry queue.
     with ListingStore(path) as store:
         assert (
-            cli.run_once(client([priced(30)]), store, MultiNotifier([]), 1, schedule=schedule) == 0
+            poller.run_once(client([priced(30)]), store, MultiNotifier([]), 1, schedule=schedule)
+            == 0
         )
         assert store.pending()
         assert "No notification targets: 1 item(s) stay queued" in caplog.text
     # Reordering destinations on restart must not replay successful targets.
     notifier = AppriseNotifier(urls="shoptest://fail shoptest://success")
     with ListingStore(path) as store, patch.object(notifier, "deliver", return_value=True) as send:
-        assert cli.run_once(client([priced(25)]), store, notifier, 1, schedule=schedule) == 1
+        assert poller.run_once(client([priced(25)]), store, notifier, 1, schedule=schedule) == 1
         send.assert_called_once()
         assert send.call_args.args[0] == failed_key
         assert send.call_args.args[1][0].price.value == 25
@@ -310,13 +314,13 @@ def test_first_run_and_refilter(tmp_path: Path, sent: list[dict[str, Any]]) -> N
         [ConsoleNotifier(first_run_only=True), AppriseNotifier(urls="shoptest://x")]
     )
     with ListingStore(tmp_path / "test.db") as store:
-        assert cli.run_once(client([priced(30)]), store, notifier, 1, schedule=Schedule()) == 0
+        assert poller.run_once(client([priced(30)]), store, notifier, 1, schedule=Schedule()) == 0
         assert not sent
-        assert cli.run_once(client([priced(30)]), store, notifier, 1, schedule=Schedule()) == 0
+        assert poller.run_once(client([priced(30)]), store, notifier, 1, schedule=Schedule()) == 0
         # Use the actual title to keep the test independent of the listing factory wording.
         filters = Filters.from_settings(exclude=priced(20, 2).title)
         assert (
-            cli.run_once(
+            poller.run_once(
                 client([priced(30), priced(20, 2)]),
                 store,
                 notifier,
@@ -327,14 +331,14 @@ def test_first_run_and_refilter(tmp_path: Path, sent: list[dict[str, Any]]) -> N
             == 0
         )
         assert (
-            cli.run_once(
+            poller.run_once(
                 client([priced(30), priced(20, 2)]), store, notifier, 1, schedule=Schedule()
             )
             == 1
         )
         assert len(sent) == 1
         assert (
-            cli.run_once(
+            poller.run_once(
                 client([priced(30), priced(20, 2)]), store, notifier, 1, schedule=Schedule()
             )
             == 0
@@ -347,14 +351,16 @@ def test_stale_new_is_dropped(tmp_path: Path, sold_out: bool) -> None:
     schedule = Schedule(quiet_hours="22:00-07:00")
     with ListingStore(tmp_path / "test.db") as store:
         with patch("time.time", return_value=timestamp("2026-10-26T23:00")):
-            cli.run_once(
+            poller.run_once(
                 client([priced(30)]), store, notifier, 1, notify_existing=True, schedule=schedule
             )
         missing = client([])
         missing.listing_states.return_value = {1: "sold_out"} if sold_out else {1: "inactive"}
         with patch("time.time", return_value=timestamp("2026-10-27T08:00")):
             assert (
-                cli.run_once(missing, store, notifier, 1, schedule=schedule, forget_after_hours=0)
+                poller.run_once(
+                    missing, store, notifier, 1, schedule=schedule, forget_after_hours=0
+                )
                 == 0
             )
             assert not store.pending()
@@ -376,7 +382,7 @@ def test_partial_new_delivery_drops_unavailable_but_keeps_real_events(
         patch.object(notifier, "deliver", side_effect=[True, False]) as send,
     ):
         with pytest.raises(NotificationError):
-            cli.run_once(
+            poller.run_once(
                 client([priced(30)]), store, notifier, 1, notify_existing=True, schedule=Schedule()
             )
         succeeded, failed = [call.args[0] for call in send.call_args_list]
@@ -388,7 +394,7 @@ def test_partial_new_delivery_drops_unavailable_but_keeps_real_events(
         ListingStore(path, events=events) as store,
         patch.object(notifier, "deliver", return_value=True) as send,
     ):
-        assert cli.run_once(
+        assert poller.run_once(
             missing,
             store,
             notifier,
@@ -435,13 +441,13 @@ def test_v4_pending_migration_waits_for_real_routes(
     assert not disabled.routes
     with ListingStore(path) as store:
         assert (
-            cli.run_once(
+            poller.run_once(
                 client([priced(30), priced(40, 2)]), store, disabled, 1, schedule=Schedule()
             )
             == 0
         )
         assert (
-            cli.run_once(
+            poller.run_once(
                 client([priced(30), priced(40, 2), priced(50, 3)]),
                 store,
                 disabled,
@@ -460,7 +466,7 @@ def test_v4_pending_migration_waits_for_real_routes(
     assert isinstance(enabled, AppriseNotifier)
     with ListingStore(path) as store, patch.object(enabled, "deliver", return_value=True) as send:
         assert (
-            cli.run_once(
+            poller.run_once(
                 client([priced(30), priced(40, 2), priced(50, 3)]),
                 store,
                 enabled,
@@ -474,7 +480,7 @@ def test_v4_pending_migration_waits_for_real_routes(
         assert not store.pending()
         send.reset_mock()
         assert (
-            cli.run_once(
+            poller.run_once(
                 client([priced(30), priced(40, 2), priced(50, 3)]),
                 store,
                 enabled,
@@ -667,17 +673,17 @@ def test_partial_drop_rebound_does_not_requeue_successful_targets(tmp_path: Path
         tmp_path / "test.db", events=EventSettings(enabled=frozenset({"new", "price_drop"}))
     ) as store:
         with patch.object(notifier, "deliver", return_value=True):
-            cli.run_once(
+            poller.run_once(
                 client([priced(100)]), store, notifier, 1, notify_existing=True, schedule=Schedule()
             )
         with patch.object(notifier, "deliver", side_effect=[True, False]) as send:
             with pytest.raises(NotificationError):
-                cli.run_once(client([priced(80)]), store, notifier, 1, schedule=Schedule())
+                poller.run_once(client([priced(80)]), store, notifier, 1, schedule=Schedule())
             failed = send.call_args_list[-1].args[0]
         assert store.outbox is not None
         assert value(store.outbox.prices(1)[""]) == 80
         with patch.object(notifier, "deliver", return_value=True) as send:
-            cli.run_once(client([priced(90)]), store, notifier, 1, schedule=Schedule())
+            poller.run_once(client([priced(90)]), store, notifier, 1, schedule=Schedule())
             send.assert_called_once()
             assert send.call_args.args[0] == failed
         assert value(store.outbox.prices(1)[""]) == 80
@@ -691,20 +697,20 @@ def test_daily_weekly_slots_and_empty_digests(tmp_path: Path) -> None:
         patch.object(notifier, "deliver", return_value=True) as send,
     ):
         with patch("time.time", return_value=timestamp("2026-10-27T07:00")):
-            cli.run_once(
+            poller.run_once(
                 client([priced(30)]), store, notifier, 1, notify_existing=True, schedule=schedule
             )
             assert [notifier.routes[c.args[0]] for c in send.call_args_list] == [""]
         send.reset_mock()
         with patch("time.time", return_value=timestamp("2026-10-27T08:01")):
-            cli.run_once(client([priced(30)]), store, notifier, 1, schedule=schedule)
+            poller.run_once(client([priced(30)]), store, notifier, 1, schedule=schedule)
             assert [notifier.routes[c.args[0]] for c in send.call_args_list] == ["family"]
         send.reset_mock()
         with patch("time.time", return_value=timestamp("2026-10-28T08:01")):
-            cli.run_once(client([priced(30)]), store, notifier, 1, schedule=schedule)
+            poller.run_once(client([priced(30)]), store, notifier, 1, schedule=schedule)
             send.assert_not_called()  # empty daily summary
         with patch("time.time", return_value=timestamp("2026-11-02T08:01")):
-            cli.run_once(client([priced(30)]), store, notifier, 1, schedule=schedule)
+            poller.run_once(client([priced(30)]), store, notifier, 1, schedule=schedule)
             assert [notifier.routes[c.args[0]] for c in send.call_args_list] == ["oma"]
 
 
@@ -735,7 +741,7 @@ def test_failed_digest_keeps_due_slot_but_new_arrivals_wait(tmp_path: Path) -> N
     schedule = Schedule({"family": "daily"})
     with ListingStore(path) as store:
         with patch("time.time", return_value=timestamp("2026-10-27T07:00")):
-            cli.run_once(
+            poller.run_once(
                 client([priced(30)]), store, notifier, 1, notify_existing=True, schedule=schedule
             )
         with (
@@ -743,14 +749,16 @@ def test_failed_digest_keeps_due_slot_but_new_arrivals_wait(tmp_path: Path) -> N
             patch.object(notifier, "deliver", side_effect=[True, False]) as send,
         ):
             with pytest.raises(NotificationError):
-                cli.run_once(client([priced(30)]), store, notifier, 1, schedule=schedule)
+                poller.run_once(client([priced(30)]), store, notifier, 1, schedule=schedule)
             failed_key = send.call_args_list[-1].args[0]
     with ListingStore(path) as store:
         with (
             patch("time.time", return_value=timestamp("2026-10-27T09:00")),
             patch.object(notifier, "deliver", return_value=True) as send,
         ):
-            cli.run_once(client([priced(25), priced(40, 2)]), store, notifier, 1, schedule=schedule)
+            poller.run_once(
+                client([priced(25), priced(40, 2)]), store, notifier, 1, schedule=schedule
+            )
             send.assert_called_once()
             assert send.call_args.args[0] == failed_key
             assert [item.listing_id for item in send.call_args.args[1]] == [1]
@@ -758,7 +766,9 @@ def test_failed_digest_keeps_due_slot_but_new_arrivals_wait(tmp_path: Path) -> N
             patch("time.time", return_value=timestamp("2026-10-28T08:01")),
             patch.object(notifier, "deliver", return_value=True) as send,
         ):
-            cli.run_once(client([priced(25), priced(40, 2)]), store, notifier, 1, schedule=schedule)
+            poller.run_once(
+                client([priced(25), priced(40, 2)]), store, notifier, 1, schedule=schedule
+            )
             assert send.call_count == 2
             assert all([item.listing_id for item in c.args[1]] == [2] for c in send.call_args_list)
 
@@ -783,7 +793,7 @@ def test_quiet_first_run_still_records_without_console_delivery(
         patch("time.time", return_value=timestamp("2026-10-26T23:00")),
     ):
         assert (
-            cli.run_once(
+            poller.run_once(
                 client([priced(30)]),
                 store,
                 ConsoleNotifier(),
@@ -907,13 +917,13 @@ def test_notices_polled_without_targets_are_delivered_once_there_is_one(tmp_path
     path = tmp_path / "test.db"
     enabled = AppriseNotifier(urls="shoptest://enabled")
     with ListingStore(path) as store:
-        cli.run_once(client([priced(30)]), store, enabled, 1, schedule=Schedule())
+        poller.run_once(client([priced(30)]), store, enabled, 1, schedule=Schedule())
     with ListingStore(path) as store:
         disabled = ConsoleNotifier(first_run_only=True)
-        assert cli.run_once(client([priced(30), priced(40, 2)]), store, disabled, 1) == 0
+        assert poller.run_once(client([priced(30), priced(40, 2)]), store, disabled, 1) == 0
         assert [item.listing_id for item in store.pending()] == [2]
     with ListingStore(path) as store, patch.object(enabled, "deliver", return_value=True) as send:
-        assert cli.run_once(client([priced(30), priced(40, 2)]), store, enabled, 1) == 1
+        assert poller.run_once(client([priced(30), priced(40, 2)]), store, enabled, 1) == 1
         assert [item.listing_id for item in send.call_args.args[1]] == [2]
         assert not store.pending()
 
@@ -927,13 +937,13 @@ def test_queued_rows_follow_changed_filters_and_events(
     night = timestamp("2026-10-26T23:00")
     events = EventSettings(enabled=frozenset(EVENTS))
     with patch("time.time", return_value=night - 7200), ListingStore(path, events=events) as store:
-        cli.run_once(client([priced(30), priced(40, 2)]), store, notifier, 1, schedule=schedule)
+        poller.run_once(client([priced(30), priced(40, 2)]), store, notifier, 1, schedule=schedule)
     reserved = make_listing(3, "Reserved").model_copy(
         update={"price": Money(amount=50, divisor=1, currency_code="EUR")}
     )
     items = [priced(30, quantity=1), priced(40, 2), reserved]
     with patch("time.time", return_value=night), ListingStore(path, events=events) as store:
-        assert cli.run_once(client(items), store, notifier, 1, schedule=schedule) == 0
+        assert poller.run_once(client(items), store, notifier, 1, schedule=schedule) == 0
         queued = store.outbox.db.execute("SELECT listing_id FROM notification_outbox").fetchall()
         assert sorted(queued) == [(1,), (3,)]
 
@@ -944,7 +954,7 @@ def test_queued_rows_follow_changed_filters_and_events(
         ListingStore(path, events=EventSettings(enabled=frozenset({"new"}))) as store,
         patch.object(notifier, "deliver", return_value=True) as send,
     ):
-        cli.run_once(client(items), store, notifier, 1, schedule=schedule, filters=filters)
+        poller.run_once(client(items), store, notifier, 1, schedule=schedule, filters=filters)
         send.assert_not_called()
         assert not store.outbox.db.execute("SELECT 1 FROM notification_outbox").fetchall()
         assert not store.pending()

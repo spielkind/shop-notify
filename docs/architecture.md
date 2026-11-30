@@ -17,7 +17,8 @@ All modules are in [`src/shop_notify/`](../src/shop_notify):
 
 | Module | Responsibility |
 |---|---|
-| `__main__.py` | Command line (`run`, `healthcheck`, `test-notify`, `history`, `check-filters`, `api`), logging, the poll loop (`run_once`), first-run handling, quota warning, signal handling |
+| `__main__.py` | Command line (`run`, `run --once`, `healthcheck`, `test-notify`, `history`, `check-filters`, `api`), logging, the poll loop, signal handling |
+| `poller.py` | One poll cycle (`run_once`): fetch the listings, sync them, look up states and images, filter, first-run handling, outbox delivery, quota warning |
 | `api.py` | Read-only JSON API of the history (`shop-notify api`, see [api.md](api.md)): a small HTTP server from the standard library; every request opens the database read-only |
 | `config.py` | Settings from environment variables and `.env` ([pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/)); credentials are `SecretStr` and never printed |
 | `etsy.py` | `EtsyClient`: HTTP client for the Etsy Open API v3 ([httpx](https://www.python-httpx.org/)) with pagination, retries when rate limited, quota tracking; validates every response |

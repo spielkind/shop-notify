@@ -193,7 +193,7 @@ shop-notify
 
 Update with `uv tool upgrade shop-notify`. To run it from a clone of the repository instead: `uv sync`, then `uv run shop-notify`.
 
-Stop it with `Ctrl+C`.
+Stop it with `Ctrl+C`. `shop-notify run --once` polls only once and exits (exit code 1 if Etsy or a notification failed), e.g. for cron or a test.
 
 ### Events
 By default you are notified about new items and items back in the shop. More events can be switched on, e.g. sold-out items that are **back in stock** – right away, with how many are left:

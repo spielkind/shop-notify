@@ -37,6 +37,8 @@ Alternative to Docker, e.g. on Raspberry Pi OS. The service runs as its own syst
    sudo systemctl enable --now shop-notify
    ```
 
+Instead of the long-running service, a systemd timer could start `shop-notify run --once` (exit code 1 if the poll failed); the service above is recommended, as it handles retries, digests and the watchdog itself.
+
 ## Update
 
 ```sh
