@@ -26,6 +26,8 @@ docker compose up -d
 - The optional [read-only API](api.md) of the history runs as a second container from the same image: `docker compose --profile api up -d`. It reads `./data`, gets no `.env`, publishes no port and is only on an internal network.
 - The optional [web UI](web-ui.md) adds the containers `ui` and `caddy`: `COMPOSE_PROFILES=caddy` (or `ui` behind your own nginx or Apache) in `.env`.
 
+- A single poll without the loop: `docker compose run --rm shop-notify run --once` (exit code 1 if the poll failed). Don't run it while the regular container polls the same database.
+
 ## Without Compose
 
 ```sh

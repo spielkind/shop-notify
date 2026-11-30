@@ -15,7 +15,7 @@ import pytest
 import respx
 from pydantic import ValidationError
 
-from shop_notify import __main__ as cli
+from shop_notify import poller
 from shop_notify.config import NotifySettings
 from shop_notify.db import SCHEMA_VERSION, EventSettings, ListingStore, SyncResult
 from shop_notify.etsy import EtsyClient, EtsyError
@@ -444,18 +444,18 @@ def test_poll_notifies_restocked_items(caplog: pytest.LogCaptureFixture) -> None
     notifier = RecordingNotifier()
     client.active_listings.return_value = [priced(1, 1000), priced(2, 1000)]
     with patch("time.time", return_value=0):
-        cli.run_once(client, store, notifier, 42)
+        poller.run_once(client, store, notifier, 42)
 
     client.active_listings.return_value = [priced(2, 1000)]
     client.listing_states.return_value = {1: "sold_out"}
     with patch("time.time", return_value=60):
-        assert cli.run_once(client, store, notifier, 42) == 0  # sold_out isn't enabled
+        assert poller.run_once(client, store, notifier, 42) == 0  # sold_out isn't enabled
     client.listing_states.assert_called_once_with([1])
     assert "Listing 1 is no longer listed: sold out" in caplog.text
 
     client.active_listings.return_value = [priced(1, 1000, 1), priced(2, 1000)]
     with patch("time.time", return_value=120):
-        assert cli.run_once(client, store, notifier, 42) == 1
+        assert poller.run_once(client, store, notifier, 42) == 1
     assert notifier.calls[-1] == [1]
     assert "Back in stock: Item 1 (https://www.etsy.com/listing/1), sold out since" in (caplog.text)
     assert ", 1 left" in caplog.text
@@ -467,10 +467,10 @@ def test_poll_survives_failing_state_lookup(caplog: pytest.LogCaptureFixture) ->
     client = _client()
     store = make_store()
     client.active_listings.return_value = [priced(1, 1000)]
-    cli.run_once(client, store, RecordingNotifier(), 42)
+    poller.run_once(client, store, RecordingNotifier(), 42)
     client.active_listings.return_value = []
     client.listing_states.side_effect = EtsyError("down")
-    cli.run_once(client, store, RecordingNotifier(), 42)
+    poller.run_once(client, store, RecordingNotifier(), 42)
     assert "Could not look up the state of missing listings: down" in caplog.text
     store.close()
 
@@ -480,7 +480,7 @@ def test_recurring_state_lookup_error_is_warned_once(caplog: pytest.LogCaptureFi
     client = _client()
     store = make_store()
     client.active_listings.return_value = [priced(1, 1000)]
-    cli.run_once(client, store, RecordingNotifier(), 42)
+    poller.run_once(client, store, RecordingNotifier(), 42)
     client.active_listings.return_value = []
     client.listing_states.side_effect = EtsyError("down")
 
@@ -494,21 +494,21 @@ def test_recurring_state_lookup_error_is_warned_once(caplog: pytest.LogCaptureFi
     # the lookup fails on three polls in a row but only warns the first time
     for second in (60, 120, 180):
         with patch("time.time", return_value=second):
-            cli.run_once(client, store, RecordingNotifier(), 42)
+            poller.run_once(client, store, RecordingNotifier(), 42)
     assert len(warnings()) == 1
     assert store.last_state_lookup_error == "down"
 
     # a different error warns again
     client.listing_states.side_effect = EtsyError("gone")
     with patch("time.time", return_value=240):
-        cli.run_once(client, store, RecordingNotifier(), 42)
+        poller.run_once(client, store, RecordingNotifier(), 42)
     assert len(warnings()) == 2
 
     # once it recovers the state is cleared, so the next failure warns again
     client.listing_states.side_effect = None
     client.listing_states.return_value = {1: "sold_out"}
     with patch("time.time", return_value=300):
-        cli.run_once(client, store, RecordingNotifier(), 42)
+        poller.run_once(client, store, RecordingNotifier(), 42)
     assert store.last_state_lookup_error is None
     store.close()
 
@@ -520,33 +520,33 @@ def test_failed_state_lookup_is_retried_on_a_later_poll(caplog: pytest.LogCaptur
     notifier = RecordingNotifier()
     client.active_listings.return_value = [priced(1, 1000)]
     with patch("time.time", return_value=0):
-        cli.run_once(client, store, notifier, 42)
+        poller.run_once(client, store, notifier, 42)
 
     # the listing disappears but the first state lookup fails
     client.active_listings.return_value = []
     client.listing_states.side_effect = EtsyError("down")
     with patch("time.time", return_value=60):
-        cli.run_once(client, store, notifier, 42)
+        poller.run_once(client, store, notifier, 42)
     assert store.pending() == []
 
     # the next poll retries the lookup, even though nothing newly went missing
     client.listing_states.side_effect = None
     client.listing_states.return_value = {1: "sold_out"}
     with patch("time.time", return_value=120):
-        cli.run_once(client, store, notifier, 42)
+        poller.run_once(client, store, notifier, 42)
     client.listing_states.assert_called_with([1])
     assert "Listing 1 is no longer listed: sold out" in caplog.text
 
     # once the state is known, it is not requested again
     client.listing_states.reset_mock()
     with patch("time.time", return_value=180):
-        cli.run_once(client, store, notifier, 42)
+        poller.run_once(client, store, notifier, 42)
     client.listing_states.assert_not_called()
 
     # and the restock is still detected afterwards
     client.active_listings.return_value = [priced(1, 1000, 1)]
     with patch("time.time", return_value=240):
-        assert cli.run_once(client, store, notifier, 42) == 1
+        assert poller.run_once(client, store, notifier, 42) == 1
     assert notifier.calls[-1] == [1]
     store.close()
 
@@ -556,10 +556,10 @@ def test_gap_in_etsys_index_is_not_logged(caplog: pytest.LogCaptureFixture) -> N
     client = _client()
     store = make_store()
     client.active_listings.return_value = [priced(1, 1000)]
-    cli.run_once(client, store, RecordingNotifier(), 42)
+    poller.run_once(client, store, RecordingNotifier(), 42)
     client.active_listings.return_value = []
     client.listing_states.return_value = {1: "active"}
-    cli.run_once(client, store, RecordingNotifier(), 42)
+    poller.run_once(client, store, RecordingNotifier(), 42)
     assert "no longer listed" not in caplog.text
     store.close()
 
@@ -587,9 +587,10 @@ def test_gap_in_etsys_index_is_not_logged(caplog: pytest.LogCaptureFixture) -> N
 )
 def test_describe_notice(notice: dict[str, Any], line: str) -> None:
     item = make_listing(1).model_copy(update={"event": Notice.model_validate(notice)})
-    assert cli.describe_notice(item).startswith(line)
+    assert poller.describe_notice(item).startswith(line)
     assert (
-        cli.describe_notice(make_listing(1)) == "New item: Item 1 (https://www.etsy.com/listing/1)"
+        poller.describe_notice(make_listing(1))
+        == "New item: Item 1 (https://www.etsy.com/listing/1)"
     )
 
 

@@ -1,6 +1,7 @@
 import email
 import logging
 import logging.handlers
+import os
 import signal
 import time
 from collections.abc import Sequence
@@ -14,7 +15,7 @@ import pytest
 import respx
 
 from shop_notify import __main__ as cli
-from shop_notify import __version__
+from shop_notify import __version__, poller
 from shop_notify.config import NotifySettings, Settings
 from shop_notify.db import EventSettings, ListingStore
 from shop_notify.etsy import EtsyClient, EtsyError, Quota
@@ -45,12 +46,12 @@ def _client(quota: Quota | None = None) -> MagicMock:
 def test_check_quota_warns_when_low(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
 
-    cli.check_quota(_client())
-    cli.check_quota(_client(Quota(remaining=4000, limit=5000)))
+    poller.check_quota(_client())
+    poller.check_quota(_client(Quota(remaining=4000, limit=5000)))
     assert "WARNING" not in caplog.text
     assert "4000 of 5000" in caplog.text
 
-    cli.check_quota(_client(Quota(remaining=900, limit=5000)))
+    poller.check_quota(_client(Quota(remaining=900, limit=5000)))
     assert "Only 900 of 5000 Etsy API requests left today" in caplog.text
 
 
@@ -174,8 +175,8 @@ def test_run_once_notifies_only_new_items(caplog: pytest.LogCaptureFixture) -> N
     store = ListingStore(":memory:")
     notifier = RecordingNotifier()
 
-    assert cli.run_once(client, store, notifier, 42, notify_existing=True) == 2
-    assert cli.run_once(client, store, notifier, 42, notify_existing=True) == 0
+    assert poller.run_once(client, store, notifier, 42, notify_existing=True) == 2
+    assert poller.run_once(client, store, notifier, 42, notify_existing=True) == 0
     assert notifier.calls == [[1, 2]]
     assert notifier.images == [[None, "https://img/2.jpg"]]
     # looked up once, newest first; not again while the listings are unchanged
@@ -198,7 +199,7 @@ def test_run_once_does_not_log_items_if_notification_fails(
     notifier.deliver.return_value = False
 
     with pytest.raises(NotificationError):
-        cli.run_once(client, store, notifier, 42, notify_existing=True)
+        poller.run_once(client, store, notifier, 42, notify_existing=True)
 
     assert "New item:" not in caplog.text
     assert [i.listing_id for i in sync(store, [make_listing(1)]).pending] == [1]
@@ -214,7 +215,7 @@ def test_run_once_notifies_without_images_if_loading_fails(
     store = ListingStore(":memory:")
     notifier = RecordingNotifier()
 
-    assert cli.run_once(client, store, notifier, 42, notify_existing=True) == 1
+    assert poller.run_once(client, store, notifier, 42, notify_existing=True) == 1
     assert notifier.images == [[None]]
     assert "Could not look up listing images: boom" in caplog.text
     store.close()
@@ -233,19 +234,19 @@ def test_run_once_notifies_items_back_in_the_shop(caplog: pytest.LogCaptureFixtu
     notifier = RecordingNotifier()
     client.active_listings.return_value = [make_listing(1), make_listing(2)]
     with _at(0):
-        cli.run_once(client, store, notifier, 42)
+        poller.run_once(client, store, notifier, 42)
 
     client.active_listings.return_value = [make_listing(2)]
     with _at(3600):
-        cli.run_once(client, store, notifier, 42, forget_after_hours=1)
+        poller.run_once(client, store, notifier, 42, forget_after_hours=1)
     assert "No longer in the shop" not in caplog.text
     with _at(3601):
-        cli.run_once(client, store, notifier, 42, forget_after_hours=1)
+        poller.run_once(client, store, notifier, 42, forget_after_hours=1)
     assert "No longer in the shop: Item 1 (https://www.etsy.com/listing/1)" in caplog.text
 
     client.active_listings.return_value = [make_listing(1), make_listing(2)]
     with _at(7200):
-        assert cli.run_once(client, store, notifier, 42, forget_after_hours=1) == 1
+        assert poller.run_once(client, store, notifier, 42, forget_after_hours=1) == 1
     assert notifier.calls[-1] == [1]
     assert "Back in the shop: Item 1 (https://www.etsy.com/listing/1), last seen" in caplog.text
     assert "Notified 1 item(s)" in caplog.text
@@ -260,15 +261,15 @@ def test_run_once_can_skip_items_back_in_the_shop(caplog: pytest.LogCaptureFixtu
     notifier = RecordingNotifier()
     client.active_listings.return_value = [make_listing(1)]
     with _at(0):
-        cli.run_once(client, store, notifier, 42)
+        poller.run_once(client, store, notifier, 42)
     client.active_listings.return_value = []
     with _at(10):
-        cli.run_once(client, store, notifier, 42, forget_after_hours=0)
+        poller.run_once(client, store, notifier, 42, forget_after_hours=0)
     with _at(20):
-        cli.run_once(client, store, notifier, 42, forget_after_hours=0)
+        poller.run_once(client, store, notifier, 42, forget_after_hours=0)
     client.active_listings.return_value = [make_listing(1)]
     with _at(30):
-        assert cli.run_once(client, store, notifier, 42) == 0
+        assert poller.run_once(client, store, notifier, 42) == 0
 
     assert len(notifier.calls) == 1  # only the silent first run
     assert "No new items this time" in caplog.text
@@ -284,20 +285,20 @@ def test_run_once_handles_incomplete_results(caplog: pytest.LogCaptureFixture) -
     client.active_listings.return_value = [make_listing(1), make_listing(2)]
     client.listings_reported = client.listings_received = 2
     with _at(0):
-        cli.run_once(client, store, notifier, 42)
+        poller.run_once(client, store, notifier, 42)
 
     client.active_listings.return_value = [make_listing(2)]
     client.listings_complete, client.listings_reported, client.listings_received = False, 2, 1
     with _at(600):
-        cli.run_once(client, store, notifier, 42, forget_after_hours=2)
+        poller.run_once(client, store, notifier, 42, forget_after_hours=2)
     assert "INFO" in caplog.text
     assert "Etsy returned 1 of 2 active listings - not tracking missing" in caplog.text
     with _at(600 + 3601):
-        cli.run_once(client, store, notifier, 42, forget_after_hours=2)
+        poller.run_once(client, store, notifier, 42, forget_after_hours=2)
     assert "Etsy has returned 1 of 2 active listings for 60 min" in caplog.text
     assert store.polls()[-1].missing == 0
     with _at(600 + 7201):
-        cli.run_once(client, store, notifier, 42, forget_after_hours=2)
+        poller.run_once(client, store, notifier, 42, forget_after_hours=2)
     assert "for 2 h - processing it anyway" in caplog.text
     assert store.polls()[-1].missing == 1
     assert [p.complete for p in store.polls()] == [True, False, False, False]
@@ -309,7 +310,7 @@ def test_run_once_records_failed_polls() -> None:
     store = ListingStore(":memory:")
     client.active_listings.side_effect = EtsyError("Etsy is down")
     with pytest.raises(EtsyError):
-        cli.run_once(client, store, RecordingNotifier(), 42)
+        poller.run_once(client, store, RecordingNotifier(), 42)
 
     client.active_listings.side_effect = None
     client.active_listings.return_value = [make_listing(1)]
@@ -317,7 +318,7 @@ def test_run_once_records_failed_polls() -> None:
     notifier.routes = {"target": ""}
     notifier.deliver.return_value = False
     with pytest.raises(NotificationError):
-        cli.run_once(client, store, notifier, 42, notify_existing=True)
+        poller.run_once(client, store, notifier, 42, notify_existing=True)
 
     assert [p.error for p in store.polls()] == [
         "Etsy is down",
@@ -356,7 +357,7 @@ def test_run_passes_settings_to_each_poll(
         signal.raise_signal(signal.SIGTERM)
         return 0
 
-    with patch.object(cli, "run_once", fake_run_once):
+    with patch.object(poller, "run_once", fake_run_once):
         cli.main([])
 
     [kwargs] = calls
@@ -461,7 +462,7 @@ def test_main_logs_unexpected_errors(
         raise RuntimeError("boom")
 
     with (
-        patch.object(cli, "run_once", boom),
+        patch.object(poller, "run_once", boom),
         patch("threading.Event.wait", return_value=False),
     ):
         cli.main([])
@@ -574,7 +575,7 @@ def test_main_reports_to_systemd(
         return result
 
     with (
-        patch.object(cli, "run_once", fake_run_once),
+        patch.object(poller, "run_once", fake_run_once),
         patch("threading.Event.wait", return_value=False),
     ):
         cli.main([])
@@ -594,10 +595,10 @@ def test_first_run_records_existing_items_silently(caplog: pytest.LogCaptureFixt
     store = ListingStore(":memory:")
     notifier = RecordingNotifier()
 
-    assert cli.run_once(client, store, notifier, 42) == 0
+    assert poller.run_once(client, store, notifier, 42) == 0
     client.active_listings.return_value = [make_listing(1), make_listing(2), make_listing(3)]
     client.listing_images.return_value = {}
-    assert cli.run_once(client, store, notifier, 42) == 1
+    assert poller.run_once(client, store, notifier, 42) == 1
 
     assert notifier.calls == [[1, 2], [3]]
     assert notifier.initial == [True, False]
@@ -616,7 +617,7 @@ def test_first_run_with_notify_existing_sends_everything() -> None:
     store = ListingStore(":memory:")
     notifier = RecordingNotifier()
 
-    assert cli.run_once(client, store, notifier, 42, notify_existing=True) == 1
+    assert poller.run_once(client, store, notifier, 42, notify_existing=True) == 1
     assert notifier.initial == [False]
     store.close()
 
@@ -896,11 +897,11 @@ def test_run_once_filters_items_and_rechecks_them(caplog: pytest.LogCaptureFixtu
     notifier = RecordingNotifier()
     filters = Filters(exclude=(Rule.regex(r"^reserved\b"),))
     client.active_listings.return_value = [make_listing(1)]
-    cli.run_once(client, store, notifier, 42, filters=filters)  # first run
+    poller.run_once(client, store, notifier, 42, filters=filters)  # first run
 
     reserved = make_listing(2).model_copy(update={"title": "Reserved listing for Martin"})
     client.active_listings.return_value = [reserved, make_listing(3), make_listing(1)]
-    assert cli.run_once(client, store, notifier, 42, filters=filters) == 1
+    assert poller.run_once(client, store, notifier, 42, filters=filters) == 1
     assert notifier.calls[-1] == [3]
     assert (
         "Filtered (exclude regex '^reserved\\b'): Reserved listing for Martin "
@@ -909,13 +910,13 @@ def test_run_once_filters_items_and_rechecks_them(caplog: pytest.LogCaptureFixtu
     assert store.polls()[-1].filtered == 1
 
     # still reserved: nothing happens
-    assert cli.run_once(client, store, notifier, 42, filters=filters) == 0
+    assert poller.run_once(client, store, notifier, 42, filters=filters) == 0
     # the title changes, so it passes now
     client.active_listings.return_value = [make_listing(2), make_listing(3), make_listing(1)]
-    assert cli.run_once(client, store, notifier, 42, filters=filters) == 1
+    assert poller.run_once(client, store, notifier, 42, filters=filters) == 1
     assert notifier.calls[-1] == [2]
     assert "Now passes the filters: Item 2" in caplog.text
-    assert cli.run_once(client, store, notifier, 42, filters=filters) == 0
+    assert poller.run_once(client, store, notifier, 42, filters=filters) == 0
     store.close()
 
 
@@ -925,12 +926,12 @@ def test_run_once_without_filters_notifies_previously_filtered_items() -> None:
     store = ListingStore(":memory:")
     notifier = RecordingNotifier()
     client.active_listings.return_value = [make_listing(1)]
-    cli.run_once(client, store, notifier, 42)
+    poller.run_once(client, store, notifier, 42)
     client.active_listings.return_value = [make_listing(2), make_listing(1)]
-    cli.run_once(client, store, notifier, 42, filters=Filters(exclude=(Rule.keyword("2"),)))
+    poller.run_once(client, store, notifier, 42, filters=Filters(exclude=(Rule.keyword("2"),)))
     assert len(notifier.calls) == 1
 
-    assert cli.run_once(client, store, notifier, 42) == 1
+    assert poller.run_once(client, store, notifier, 42) == 1
     assert notifier.calls[-1] == [2]
     store.close()
 
@@ -1028,15 +1029,15 @@ def test_check_filters_argument_errors(
 
 
 def test_refresh_images_up_to_a_limit_per_poll(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "IMAGES_PER_POLL", 2)
+    monkeypatch.setattr(poller, "IMAGES_PER_POLL", 2)
     client = _client()
     store = ListingStore(":memory:")
     sync(store, [make_listing(1), make_listing(2), make_listing(3)])
     client.listing_images.return_value = {3: ListingImage("https://img/3.jpg", None)}
 
-    cli.refresh_images(client, store)
-    cli.refresh_images(client, store)
-    cli.refresh_images(client, store)
+    poller.refresh_images(client, store)
+    poller.refresh_images(client, store)
+    poller.refresh_images(client, store)
     # newest first, two per poll, and nothing once all were looked up
     assert [c.args for c in client.listing_images.call_args_list] == [([3, 2],), ([1],)]
     assert store.image_urls([1, 2, 3]) == {3: "https://img/3.jpg"}
@@ -1053,18 +1054,18 @@ def test_recurring_image_lookup_error_is_warned_once(caplog: pytest.LogCaptureFi
         return [r.message for r in caplog.records if r.levelno == logging.WARNING]
 
     client.listing_images.side_effect = EtsyError("down")
-    cli.refresh_images(client, store)
-    cli.refresh_images(client, store)
+    poller.refresh_images(client, store)
+    poller.refresh_images(client, store)
     assert warnings() == ["Could not look up listing images: down"]
 
     # once it works, a later failure is warned about again
     client.listing_images.side_effect = None
     client.listing_images.return_value = {}
-    cli.refresh_images(client, store)
+    poller.refresh_images(client, store)
     assert store.last_image_lookup_error is None
     sync(store, [make_listing(2)])
     client.listing_images.side_effect = EtsyError("down")
-    cli.refresh_images(client, store)
+    poller.refresh_images(client, store)
     assert len(warnings()) == 2
     store.close()
 
@@ -1084,8 +1085,88 @@ def test_run_refuses_a_database_of_another_shop(
     }.items():
         monkeypatch.setenv(key, value)
     with (
-        patch.object(cli, "run_once") as run_once,
+        patch.object(poller, "run_once") as run_once,
         pytest.raises(SystemExit, match=r"belongs to shop ID 7.*use a new DB_PATH"),
     ):
         cli.main([])
     run_once.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (None, 0),
+        (EtsyError("Etsy is down"), 1),
+        (NotificationError("Sending notifications failed"), 1),
+        (RuntimeError("boom"), 1),
+    ],
+)
+@pytest.mark.usefixtures("restore_signals", "restore_logging")
+def test_run_once_flag_polls_once_and_exits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    error: Exception | None,
+    code: int,
+) -> None:
+    for key, value in {
+        "ETSY_API_KEY": "key",
+        "ETSY_SHARED_SECRET": "secret",
+        "ETSY_SHOP_ID": "42",
+        "DB_PATH": str(tmp_path / "test.db"),
+        "LOG_FILE": "",
+    }.items():
+        monkeypatch.setenv(key, value)
+    calls: list[int] = []
+
+    def fake_run_once(*_args: object, **_kwargs: object) -> int:
+        calls.append(1)
+        if error:
+            raise error
+        return 0
+
+    with (
+        patch.object(poller, "run_once", fake_run_once),
+        patch.object(cli, "wait_for_next_poll") as wait,
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        cli.main(["run", "--once"])
+
+    assert exit_info.value.code == code
+    assert calls == [1]
+    wait.assert_not_called()
+    assert (tmp_path / "test.heartbeat").exists() == (error is None)
+
+
+@pytest.mark.usefixtures("restore_signals", "restore_logging")
+def test_run_once_flag_fails_if_stopped_before_polling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for key, value in {
+        "ETSY_API_KEY": "key",
+        "ETSY_SHARED_SECRET": "secret",
+        "ETSY_SHOP_ID": "42",
+        "DB_PATH": str(tmp_path / "test.db"),
+        "LOG_FILE": "",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    def stopped(*_args: object) -> int:
+        os.kill(os.getpid(), signal.SIGTERM)
+        return 42
+
+    with (
+        patch.object(cli, "resolve_shop_id", stopped),
+        patch.object(poller, "run_once") as run_once,
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        cli.main(["run", "--once"])
+
+    assert exit_info.value.code == 1
+    run_once.assert_not_called()
+    assert not (tmp_path / "test.heartbeat").exists()
+
+
+def test_once_only_with_run(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["healthcheck", "--once"])
+    assert "--once can only be used with run" in capsys.readouterr().err
