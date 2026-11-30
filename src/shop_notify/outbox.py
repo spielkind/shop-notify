@@ -330,9 +330,14 @@ class Outbox:
                 )
                 quiet_deferred = bool(row and row[2]) or self.schedule.quiet(time.time())
                 self.db.execute(
-                    """INSERT OR REPLACE INTO notification_outbox
+                    # A coalesced notice keeps the failed attempts of the one it replaces
+                    """INSERT INTO notification_outbox
                        (listing_id, target, group_name, notice, queued, digest_slot, quiet_deferred)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT (listing_id, target) DO UPDATE SET
+                           group_name = excluded.group_name, notice = excluded.notice,
+                           queued = excluded.queued, digest_slot = excluded.digest_slot,
+                           quiet_deferred = excluded.quiet_deferred""",
                     (
                         listing_id,
                         target,

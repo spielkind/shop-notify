@@ -129,7 +129,12 @@ def test_listing_gone_for_longer_is_back_with_last_seen_and_old_price(
         "price_changed",
         "back",
     ]
-    assert store.events(listing_id=1)[3].details == {"old": "24.99 USD", "new": "19.99 USD"}
+    assert store.events(listing_id=1)[3].details == {
+        "old": "24.99 USD",
+        "new": "19.99 USD",
+        "old_price": {"amount": 2499, "divisor": 100, "currency_code": "USD"},
+        "new_price": {"amount": 1999, "divisor": 100, "currency_code": "USD"},
+    }
 
     # back info survives a failed notification until it was sent
     with at(2 * HOUR + 60):
@@ -878,3 +883,26 @@ def test_columns_added_during_schema_6_are_added_to_a_pre_release_database(
     with ListingStore(path) as store:
         store.record_poll(interval=60, quota=(5000, 1))
         assert [(p.interval, p.quota_remaining) for p in store.polls()] == [(60, 1)]
+
+
+def test_a_coalesced_notice_keeps_the_failed_attempts(tmp_path: Path) -> None:
+    events = EventSettings(enabled=frozenset({"new", "price_drop", "price_rise"}))
+    with ListingStore(tmp_path / "x.db", events=events) as store:
+        outbox = store.configure_delivery({"t": ""}, Schedule())
+
+        def priced(amount: int) -> Listing:
+            price = Money(amount=amount, divisor=100, currency_code="EUR")
+            return make_listing(1).model_copy(update={"price": price})
+
+        deliver(store, sync(store, [priced(1000)]).pending)
+        [rise] = sync(store, [priced(2000)]).pending
+        with patch("shop_notify.outbox.time.time", return_value=5.0):
+            outbox.failed("t", [rise])
+            outbox.failed("t", [rise])
+        [drop] = sync(store, [priced(500)]).pending
+        assert drop.kind == "price_drop"
+        assert store._db.execute(
+            "SELECT json_extract(notice, '$.kind'), attempts, failed FROM notification_outbox"
+        ).fetchall() == [("price_drop", 2, 5.0)]
+        outbox.acknowledge("t", [drop])
+        assert store._db.execute("SELECT COUNT(*) FROM notification_outbox").fetchone() == (0,)

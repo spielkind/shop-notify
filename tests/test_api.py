@@ -6,7 +6,7 @@ import socket
 import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -651,6 +651,49 @@ def test_price_history(shops_db: Path, server: httpx.Client) -> None:
     ]
 
 
-@pytest.mark.parametrize("text", [None, "free", "x EUR"])
-def test_unreadable_prices_in_the_history(text: str | None) -> None:
-    assert api._price(text) is None
+@pytest.mark.parametrize(
+    "details",
+    [{}, {"new": "free"}, {"new": "x EUR"}, {"new_price": {"amount": "x"}, "new": None}],
+)
+def test_unreadable_prices_in_the_history(details: dict[str, Any]) -> None:
+    assert api._price(details, "new") is None
+
+
+def test_prices_of_events_before_2_0_are_read_from_the_text() -> None:
+    assert api._price({"old": "24.99 EUR"}, "old") == Money(
+        amount=2499, divisor=100, currency_code="EUR"
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (Money(amount=1500, divisor=1, currency_code="JPY"), 1200),
+        (Money(amount=12345, divisor=1000, currency_code="KWD"), 12001),
+    ],
+)
+def test_price_history_keeps_the_precision(tmp_path: Path, first: Money, second: int) -> None:
+    path = tmp_path / "prices.db"
+    item = make_listing(1).model_copy(update={"price": first})
+    later = first.model_copy(update={"amount": second})
+    changed = item.model_copy(update={"price": later})
+    with ListingStore(path) as store:
+        with at(1_000):
+            store.sync([item])
+        with at(2_000):
+            store.sync([changed])
+    with serving(path) as client:
+        prices = client.get("/api/listings/1").json()["prices"]
+    assert [p["price"] for p in prices] == [first.model_dump(), later.model_dump()]
+
+
+def test_a_pre_release_database_needs_the_poller_first(db: Path) -> None:
+    with closing(sqlite3.connect(db)) as connection:
+        connection.execute("ALTER TABLE notification_outbox DROP COLUMN failed")
+        connection.commit()
+    with serving(db) as client:
+        response = client.get("/api/queue")
+        health = client.get("/api/health").json()
+    assert response.status_code == 503
+    assert "start the poller once to upgrade it" in response.json()["error"]
+    assert health["status"] == "unavailable"

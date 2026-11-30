@@ -12,6 +12,7 @@ import signal
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -433,8 +434,17 @@ def _listings(db_path: Path, _match: re.Match[str], params: dict[str, str]) -> P
     return HTTPStatus.OK, ListingPage(listings[: query.limit], counts, last)
 
 
-def _price(text: Any) -> Money | None:
-    """A price as recorded in a ``price_changed`` event, e.g. ``24.99 EUR``."""
+def _price(details: dict[str, Any], key: str) -> Money | None:
+    """The ``old`` or ``new`` price of a ``price_changed`` event.
+
+    Since 2.0 it is recorded as ``old_price``/``new_price``; earlier events only have the
+    text, e.g. ``24.99 EUR``, read with two decimals.
+    """
+    structured = details.get(f"{key}_price")
+    if isinstance(structured, dict):
+        with suppress(ValueError):
+            return Money.model_validate(structured)
+    text = details.get(key)
     try:
         value, currency = str(text).split()
         amount = Decimal(value) * 100
@@ -446,8 +456,8 @@ def _price(text: Any) -> Money | None:
 def _prices(stored: StoredListing, changes: list[Event]) -> list[PricePoint]:
     if not changes:
         return [PricePoint(stored.first_seen, stored.listing.price)]
-    first = PricePoint(stored.first_seen, _price(changes[0].details.get("old")))
-    return [first] + [PricePoint(e.time, _price(e.details.get("new"))) for e in changes]
+    first = PricePoint(stored.first_seen, _price(changes[0].details, "old"))
+    return [first] + [PricePoint(e.time, _price(e.details, "new")) for e in changes]
 
 
 def _listing(db_path: Path, match: re.Match[str], params: dict[str, str]) -> Payload:

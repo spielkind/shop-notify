@@ -332,6 +332,15 @@ def _open_readonly(path: Path | str) -> sqlite3.Connection:
             f"Database {path} has schema version {version}, but this version of Shop Notify "
             f"reads version {SCHEMA_VERSION}"
         )
+    for table, added in _ADDED_COLUMNS.items():
+        # only the constant table names are interpolated
+        columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        if any(column.split()[0] not in columns for column in added):
+            db.close()
+            raise DatabaseUnavailableError(
+                f"Database {path} was created by a pre-release of schema version "
+                f"{SCHEMA_VERSION} - start the poller once to upgrade it"
+            )
     return db
 
 
@@ -799,6 +808,8 @@ class ListingStore:
                 "price_changed",
                 old=str(old.price) if old.price else None,
                 new=str(item.price) if item.price else None,
+                old_price=old.price.model_dump() if old.price else None,
+                new_price=item.price.model_dump() if item.price else None,
             )
         previous = old.price if old.price != item.price else None
         low = self._low_quantity(item)

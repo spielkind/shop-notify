@@ -211,7 +211,7 @@ All times are Unix timestamps (UTC). Events:
 | `sold_out`, `inactive`, `expired`, `removed` | Etsy's state of a listing that went missing | – |
 | `restocked` | a sold-out listing is active again | `sold_out_since` |
 | `low_stock` | quantity dropped to `NOTIFY_LOW_STOCK` or below | `quantity` |
-| `price_changed`, `title_changed` | price or title differs from the last poll | `old`, `new` |
+| `price_changed`, `title_changed` | price or title differs from the last poll | `old`, `new`; for prices since 2.0 also `old_price`, `new_price` (amount, divisor, currency) |
 
 **Migrations:** the schema version is stored in `PRAGMA user_version`. On startup an older
 database is upgraded automatically after a backup copy (`<DB_PATH>.bak-v<version>`) was
