@@ -8,8 +8,8 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 
 ## [Unreleased]
 
-2.0.0 (in progress) – watch multiple shops in one instance (#7). The API and the web UI
-are not adapted yet.
+2.0.0 (in progress) – watch multiple shops in one instance (#7). The web UI is not
+adapted yet.
 
 ### Added
 - Several shops in one instance: `ETSY_SHOP_NAME` and `ETSY_SHOP_ID` accept
@@ -28,11 +28,24 @@ are not adapted yet.
   the interval. The healthcheck allows for the longer interval
 - `shop-notify check-filters --shop NAME_OR_ID`; `history` shows the shop of each line
   when there are several
+- API: `/api/shops` (the shops with their last poll, listing counts and settings
+  summary; `?all=1` includes those no longer watched) and `/api/queue` (queued, failed
+  and held deliveries per delivery group, never the targets themselves)
+- API: `shop=` for `/api/listings`, `/api/events` and `/api/polls`; every listing, event
+  and poll has `shop_id` and `shop_name`, polls also the effective poll interval and
+  Etsy's request quota
+- API: `/api/health` adds `shops` (per watched shop its last (successful) poll, error,
+  interval and whether it is `stale`), `interval` and `quota`; `/api/listings/{id}` adds
+  the price history (`prices`)
 
 ### Changed
 - Database schema 6 (backup `<DB_PATH>.bak-v5`; moving back to 1.x needs it): a `shops`
   table, and `shop_id` in `listings` and `polls`. Existing data is assigned to the shop
-  the database belonged to
+  the database belonged to. Polls record the effective interval and Etsy's request quota,
+  queued deliveries their failed attempts
+- API: listings, events and polls are those of the watched shops (and of 1.x data not
+  assigned to a shop yet) unless `shop=` asks for a shop no longer watched; the counts of
+  `/api/listings` follow the shop filter. Fields are only added: 1.x clients keep working
 - A database no longer refuses another shop: a newly configured shop is added, and its
   first poll only records its items (as the first run of a new installation), so adding a
   shop never floods the targets. Shops no longer configured keep their data; notifications

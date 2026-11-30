@@ -225,6 +225,7 @@ def run_once(
     schedule: Schedule | None = None,
     target_shops: Mapping[str, frozenset[int] | None] | None = None,
     shop_label: str | None = None,
+    interval: float | None = None,
 ) -> int:
     """Poll the shop ``shop_id`` once and send the queued notifications.
 
@@ -235,14 +236,15 @@ def run_once(
     this shop) are recorded as filtered; new ones are checked again in every poll while
     they are in the shop, so they are notified once they pass (e.g. after a title
     change). Every poll is recorded, including failed ones. ``target_shops`` limits the
-    shops a delivery target receives (see ``Outbox``).
+    shops a delivery target receives (see ``Outbox``). ``interval``, the effective poll
+    interval, is recorded with the poll (for the API).
     """
     store.configure_delivery(notifier.routes, schedule or Schedule(), target_shops)
     label = shop_label or f"shop {shop_id}"
     try:
         listings = list(client.active_listings(shop_id))
     except EtsyError as e:
-        store.record_poll(error=str(e), shop_id=shop_id)
+        store.record_poll(error=str(e), shop_id=shop_id, interval=interval, quota=_quota(client))
         raise
     log.debug("Fetched %d active listings from %s", len(listings), label)
     check_quota(client)
@@ -289,8 +291,15 @@ def run_once(
             result=result,
             error=error,
             shop_id=shop_id,
+            interval=interval,
+            quota=_quota(client),
         )
         store.forget_unassigned(forget_after)
+
+
+def _quota(client: EtsyClient) -> tuple[int, int] | None:
+    quota = client.quota
+    return (quota.limit, quota.remaining) if quota else None
 
 
 def deliver_outbox(
@@ -317,6 +326,7 @@ def deliver_outbox(
                     log.info("%s", describe_notice(item))
                 sent.add(item.listing_id)
         else:
+            outbox.failed(target, items)
             failed += 1
     if not pending and not batches:
         log.info("No new items this time")

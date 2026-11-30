@@ -363,9 +363,10 @@ def test_run_once_records_failed_polls() -> None:
     store = ListingStore(":memory:")
     client.active_listings.side_effect = EtsyError("Etsy is down")
     with pytest.raises(EtsyError):
-        poller.run_once(client, store, RecordingNotifier(), 42)
+        poller.run_once(client, store, RecordingNotifier(), 42, interval=299.6)
 
     client.active_listings.side_effect = None
+    client.quota = Quota(remaining=4000, limit=5000)
     client.active_listings.return_value = [make_listing(1)]
     notifier = MagicMock()
     notifier.routes = {"target": ""}
@@ -377,6 +378,19 @@ def test_run_once_records_failed_polls() -> None:
         "Etsy is down",
         "Sending notifications failed for 1 target(s); queued for retry",
     ]
+    assert [(p.interval, p.quota_limit, p.quota_remaining) for p in store.polls()] == [
+        (300, None, None),
+        (None, 5000, 4000),
+    ]
+    # the failed delivery is counted, for the API
+    with (
+        patch("shop_notify.outbox.time.time", return_value=1234.5),
+        pytest.raises(NotificationError),
+    ):
+        poller.run_once(client, store, notifier, 42)
+    assert store._db.execute(
+        "SELECT listing_id, attempts, failed FROM notification_outbox"
+    ).fetchall() == [(1, 2, 1234.5)]
     store.close()
 
 
@@ -422,6 +436,7 @@ def test_run_passes_settings_to_each_poll(
         "events": frozenset({"new"}),
         "target_shops": {"console": None},
         "shop_label": "shop 42",
+        "interval": 300,
     }
     assert isinstance(filters, Filters)
     assert filters.describe() == [r"exclude regex '^reserved\b'"]

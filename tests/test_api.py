@@ -7,6 +7,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -18,7 +19,10 @@ from shop_notify import __main__ as cli
 from shop_notify import __version__, api
 from shop_notify.config import ApiSettings
 from shop_notify.db import SCHEMA_VERSION, ListingStore
-from shop_notify.models import ListingImage, Money
+from shop_notify.filters import Filters
+from shop_notify.models import Listing, ListingImage, Money
+from shop_notify.scheduling import Schedule
+from shop_notify.shops import Shop
 from tests.helpers import deliver, make_listing, sync
 
 SCHEMA_FILE = Path(__file__).parent.parent / "docs" / "schema" / "api.schema.json"
@@ -412,3 +416,241 @@ def test_listing_events_are_limited_to_the_most_recent(
     monkeypatch.setattr(api, "MAX_LIMIT", 2)
     events = server.get("/api/listings/1").json()["events"]
     assert [e["event"] for e in events] == ["sold_out", "notified"]
+
+
+# --- several shops -------------------------------------------------------------------
+
+
+def cheaper(listing: Listing, amount: int) -> Listing:
+    return listing.model_copy(
+        update={"price": Money(amount=amount, divisor=100, currency_code="EUR")}
+    )
+
+
+@pytest.fixture
+def shops_db(tmp_path: Path) -> Path:
+    """Shops alpha (1) and beta (2) watched, gamma (3) watched before; a listing without a
+    shop. Target "t1" gets everything immediately, "t2" (daily digest "family") alpha."""
+    path = tmp_path / "shops.db"
+    alpha = Shop(1, "alpha", frozenset({"family"}), Filters(max_price=Decimal(150)))
+    shops = [alpha, Shop(2, "beta"), Shop(3, "gamma")]
+    with ListingStore(path) as store, patch("shop_notify.outbox.time.time", return_value=1_000):
+        store.register_shops(shops)
+        outbox = store.configure_delivery(
+            {"t1": "", "t2": "family"},
+            Schedule(groups={"family": "daily"}),
+            {"t1": None, "t2": frozenset({1})},
+        )
+        with at(1_000):
+            store.sync([cheaper(make_listing(11, "Ring"), 2500)], shop_id=1)
+            store.sync([make_listing(21, "Mug"), make_listing(22, "Cup")], shop_id=2)
+            store.sync([make_listing(31, "Vase")], shop_id=3)
+            store.sync([make_listing(41, "Old")], complete=False)
+            store.record_poll(reported=1, received=1, complete=True, shop_id=1, interval=300)
+            store.record_poll(reported=2, received=2, complete=True, shop_id=2, quota=(5000, 4990))
+            store.record_poll(reported=1, received=1, complete=True, shop_id=3)
+        # delivered to t1 (immediate): the cup and the listing without a shop; the
+        # delivery of the mug failed
+        for item in store.pending():
+            if item.listing_id == 21:
+                outbox.failed("t1", [item])
+            elif item.listing_id in (22, 41):
+                outbox.acknowledge("t1", [item])
+        with at(2_000):
+            store.sync([cheaper(make_listing(11, "Ring"), 2000)], shop_id=1)
+            store.record_poll(error="Etsy is down", shop_id=2, interval=600, quota=(5000, 4980))
+        with at(2_500):
+            store.sync([cheaper(make_listing(11, "Ring"), 2250)], shop_id=1)
+            store.record_poll(reported=1, received=1, complete=True, shop_id=1, interval=300)
+        store.register_shops(shops[:2])
+    return path
+
+
+def test_shops(shops_db: Path) -> None:
+    with serving(shops_db) as client:
+        shops = client.get("/api/shops").json()["shops"]
+        every = client.get("/api/shops", params={"all": "1"}).json()["shops"]
+    assert [(s["shop_id"], s["name"], s["active"]) for s in shops] == [
+        (1, "alpha", True),
+        (2, "beta", True),
+    ]
+    alpha, beta = shops
+    assert alpha["config"] == {"notify": ["family"], "filters": ["price <= 150"]}
+    assert beta["config"] == {"notify": [], "filters": []}
+    assert alpha["last_poll"]["time"] == "1970-01-01T00:41:40Z"
+    assert (beta["last_poll"]["error"], beta["last_poll"]["shop_name"]) == ("Etsy is down", "beta")
+    assert beta["last_success"] == "1970-01-01T00:16:40Z"
+    assert beta["counts"] == {"listed": 2, "missing": 0, "sold_out": 0, "gone": 0}
+    assert (alpha["pending"], beta["pending"]) == (1, 1)
+    gamma = every[2]
+    assert (gamma["shop_id"], gamma["active"], gamma["pending"]) == (3, False, 1)
+
+
+def test_shops_without_config_or_polls(db: Path) -> None:
+    with ListingStore(db) as store:
+        store.register_shops([Shop(9)])
+        store._db.execute("UPDATE shops SET config = NULL")
+        store._db.commit()
+    with serving(db) as client:
+        [shop] = client.get("/api/shops").json()["shops"]
+    assert (shop["name"], shop["config"]) == (None, {"notify": [], "filters": []})
+    # the polls of the database were assigned to the only shop
+    assert shop["last_poll"]["error"] == "Etsy is down"
+    assert shop["counts"]["listed"] == 1
+
+
+def test_health_per_shop(shops_db: Path) -> None:
+    with serving(shops_db) as client, patch("shop_notify.api.time.time", return_value=3_000):
+        body = client.get("/api/health").json()
+    # the latest poll of the watched shops; alpha's interval
+    assert (body["last_poll"]["shop_id"], body["interval"]) == (1, 300)
+    assert body["quota"] is None
+    assert body["shops"] == [
+        {
+            "shop_id": 1,
+            "name": "alpha",
+            "last_poll": "1970-01-01T00:41:40Z",
+            "last_success": "1970-01-01T00:41:40Z",
+            "error": None,
+            "interval": 300,
+            "stale": False,
+        },
+        {
+            "shop_id": 2,
+            "name": "beta",
+            "last_poll": "1970-01-01T00:33:20Z",
+            "last_success": "1970-01-01T00:16:40Z",
+            "error": "Etsy is down",
+            "interval": 600,
+            "stale": True,
+        },
+    ]
+
+
+def test_health_with_the_quota(shops_db: Path) -> None:
+    with ListingStore(shops_db) as store, at(4_000):
+        store.record_poll(shop_id=2, error="down", quota=(5000, 4970))
+        store.register_shops([Shop(2, "beta"), Shop(4)])
+    with serving(shops_db) as client:
+        body = client.get("/api/health").json()
+    assert body["quota"] == {"limit": 5000, "remaining": 4970, "time": "1970-01-01T01:06:40Z"}
+    assert body["interval"] is None
+    # no interval recorded: unknown; never polled: unknown
+    assert [(s["shop_id"], s["stale"], s["last_poll"]) for s in body["shops"]] == [
+        (2, None, "1970-01-01T01:06:40Z"),
+        (4, None, None),
+    ]
+
+
+def test_never_successful_polls_are_stale(shops_db: Path) -> None:
+    with ListingStore(shops_db) as store, at(4_000):
+        store.register_shops([Shop(5)])
+        store.record_poll(shop_id=5, error="unknown shop", interval=300)
+    with serving(shops_db) as client:
+        [shop] = client.get("/api/health").json()["shops"]
+    assert (shop["last_success"], shop["stale"]) == (None, True)
+
+
+def shops_of(response: httpx.Response, key: str) -> list[int | None]:
+    return [item["shop_id"] for item in response.json()[key]]
+
+
+def test_rows_of_the_watched_shops_by_default(shops_db: Path) -> None:
+    with serving(shops_db) as client:
+        listings = client.get("/api/listings", params={"sort": "title"})
+        events = client.get("/api/events", params={"event": "new"})
+        polls = client.get("/api/polls")
+    assert [
+        (item["listing"]["listing_id"], item["shop_id"], item["shop_name"])
+        for item in listings.json()["listings"]
+    ] == [(22, 2, "beta"), (21, 2, "beta"), (41, None, None), (11, 1, "alpha")]
+    assert listings.json()["counts"]["listed"] == 4
+    assert sorted(shops_of(events, "events"), key=str) == [1, 2, 2, None]
+    assert shops_of(polls, "polls") == [1, 2, 2, 1]
+
+
+@pytest.mark.parametrize("path", ["/api/listings", "/api/events", "/api/polls"])
+def test_rows_of_one_shop(shops_db: Path, path: str) -> None:
+    key = path.removeprefix("/api/")
+    with serving(shops_db) as client:
+        assert set(shops_of(client.get(path, params={"shop": 2}), key)) == {2}
+        # also a shop no longer watched
+        assert set(shops_of(client.get(path, params={"shop": 3}), key)) == {3}
+        assert client.get(path, params={"shop": 99}).json()[key] == []
+        response = client.get(path, params={"shop": "beta"})
+    assert response.status_code == 400
+    assert "shop: Input should be a valid integer" in response.json()["error"]
+
+
+def test_listing_counts_of_one_shop(shops_db: Path) -> None:
+    with serving(shops_db) as client:
+        body = client.get("/api/listings", params={"shop": 1}).json()
+    assert body["counts"] == {"listed": 1, "missing": 0, "sold_out": 0, "gone": 0}
+
+
+def test_invalid_shops_parameter(server: httpx.Client) -> None:
+    response = server.get("/api/shops", params={"active": "0"})
+    assert response.status_code == 400
+
+
+def test_queue(shops_db: Path) -> None:
+    with serving(shops_db) as client:
+        response = client.get("/api/queue")
+    assert response.status_code == 200
+    body = response.json()
+    immediate, family = body["groups"]
+    # t1: the ring (price drop), the mug (failed once); the vase of gamma is held
+    assert immediate == {
+        "name": "immediate",
+        "cadence": "immediate",
+        "next_digest": None,
+        "queued": 3,
+        "listings": 3,
+        "failed": 1,
+        "last_failure": "1970-01-01T00:16:40Z",
+        "held": 1,
+        "next_due": "1970-01-01T00:16:40Z",
+    }
+    # t2: only alpha's ring, in the next daily digest
+    assert (family["name"], family["cadence"], family["queued"], family["held"]) == (
+        "family",
+        "daily",
+        1,
+        0,
+    )
+    assert family["next_digest"] == family["next_due"]
+    assert family["next_digest"] > "1970-01-01T00:16:40Z"
+    assert body["waiting"] == 0
+    assert "t1" not in response.text
+
+
+def test_queue_without_targets(db: Path) -> None:
+    with ListingStore(db) as store:
+        store.sync([make_listing(3)], complete=False)
+    with serving(db) as client:
+        body = client.get("/api/queue").json()
+    # the test helper's target was immediate; nothing is queued for it anymore
+    assert [(g["name"], g["queued"], g["next_due"]) for g in body["groups"]] == [
+        ("immediate", 0, None)
+    ]
+    assert body["waiting"] == 1
+
+
+def test_price_history(shops_db: Path, server: httpx.Client) -> None:
+    with serving(shops_db) as client:
+        prices = client.get("/api/listings/11").json()["prices"]
+    eur = {"divisor": 100, "currency_code": "EUR"}
+    assert prices == [
+        {"time": "1970-01-01T00:16:40Z", "price": {"amount": 2500, **eur}},
+        {"time": "1970-01-01T00:33:20Z", "price": {"amount": 2000, **eur}},
+        {"time": "1970-01-01T00:41:40Z", "price": {"amount": 2250, **eur}},
+    ]
+    # without a change, the current price since first seen
+    assert server.get("/api/listings/1").json()["prices"] == [
+        {"time": "1970-01-01T00:16:40Z", "price": {"amount": 2500, **eur}}
+    ]
+
+
+@pytest.mark.parametrize("text", [None, "free", "x EUR"])
+def test_unreadable_prices_in_the_history(text: str | None) -> None:
+    assert api._price(text) is None

@@ -92,6 +92,9 @@ export class Api {
 					version: '',
 					schema_version: 0,
 					last_poll: null,
+					interval: null,
+					quota: null,
+					shops: [],
 					error: error.message
 				};
 			}

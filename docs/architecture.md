@@ -129,6 +129,8 @@ erDiagram
         TEXT notice "event and metadata JSON"
         REAL queued "enqueue time"
         REAL digest_slot "assigned slot; retained across retries"
+        INTEGER attempts "failed deliveries so far"
+        REAL failed "time of the last failed delivery"
     }
     recipient_prices {
         INTEGER listing_id PK,FK
@@ -189,6 +191,9 @@ erDiagram
         INTEGER sold_out
         TEXT error "set for failed polls"
         INTEGER shop_id FK "the polled shop"
+        INTEGER interval "effective poll interval in seconds"
+        INTEGER quota_limit "Etsy's daily request limit, if reported"
+        INTEGER quota_remaining "requests left of it"
     }
 ```
 

@@ -810,7 +810,7 @@ def test_disabled_events_are_dropped_from_the_queue(store: ListingStore) -> None
         )
         store._db.execute(
             "INSERT INTO notification_outbox SELECT listing_id, 'u', group_name,"
-            ' \'{"kind": "price_drop"}\', queued + 1, digest_slot, 0'
+            ' \'{"kind": "price_drop"}\', queued + 1, digest_slot, 0, 0, NULL'
             " FROM notification_outbox WHERE listing_id = 2"
         )
         store._db.execute(
@@ -858,3 +858,23 @@ def test_dropping_every_queued_row_of_a_listing_clears_its_pending_notice(
         "a": [2],
         "b": [2],
     }
+
+
+def test_columns_added_during_schema_6_are_added_to_a_pre_release_database(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "pre.db"
+    ListingStore(path).close()
+    with closing(sqlite3.connect(path)) as db:
+        for table, column in [
+            ("polls", "interval"),
+            ("polls", "quota_limit"),
+            ("polls", "quota_remaining"),
+            ("notification_outbox", "attempts"),
+            ("notification_outbox", "failed"),
+        ]:
+            db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        db.commit()
+    with ListingStore(path) as store:
+        store.record_poll(interval=60, quota=(5000, 1))
+        assert [(p.interval, p.quota_remaining) for p in store.polls()] == [(60, 1)]

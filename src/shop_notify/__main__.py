@@ -295,6 +295,7 @@ def poll_shop(
             schedule=settings.schedule(),
             target_shops=target_shops,
             shop_label=shop.label,
+            interval=interval,
         )
     except (EtsyError, NotificationError) as e:
         log.error("%s", e)

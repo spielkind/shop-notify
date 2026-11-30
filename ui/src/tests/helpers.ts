@@ -45,6 +45,11 @@ export function poll(changes: Partial<Poll> = {}): Poll {
 		restocked: 0,
 		sold_out: 0,
 		error: null,
+		shop_id: 1,
+		shop_name: 'mabgraves',
+		interval: 300,
+		quota_limit: 5000,
+		quota_remaining: 4900,
 		...changes
 	};
 }
@@ -57,6 +62,8 @@ export function event(changes: Partial<Event> = {}): Event {
 		event: 'new',
 		details: {},
 		title: 'Silver ring',
+		shop_id: 1,
+		shop_name: 'mabgraves',
 		...changes
 	};
 }
@@ -83,6 +90,8 @@ export function storedListing(changes: Partial<StoredListing> = {}, id = 1001): 
 		pending: null,
 		image_url: `https://i.etsystatic.com/${id}/il_570xN.jpg`,
 		thumbnail_url: `https://i.etsystatic.com/${id}/il_170x135.jpg`,
+		shop_id: 1,
+		shop_name: 'mabgraves',
 		...changes
 	};
 }

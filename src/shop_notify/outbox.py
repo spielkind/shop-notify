@@ -1,8 +1,11 @@
 """Durable, coalescing delivery queue; network I/O never runs in a transaction."""
 
+import json
 import sqlite3
 import time
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from shop_notify.models import EVENTS, Listing, Money, Notice
@@ -28,6 +31,8 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
     queued REAL NOT NULL,
     digest_slot REAL,
     quiet_deferred INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    failed REAL,
     PRIMARY KEY (listing_id, target)
 );
 CREATE TABLE IF NOT EXISTS delivery_metadata (key TEXT PRIMARY KEY);
@@ -52,6 +57,76 @@ _SOURCE_EVENTS = {
     "price_drop": ("price_changed",),
     "price_rise": ("price_changed",),
 }
+
+
+@dataclass(frozen=True)
+class GroupQueue:
+    """The queued deliveries of a delivery group; target identities are never exposed."""
+
+    name: str
+    """The digest group (an Apprise tag), or ``immediate`` for the targets without one."""
+    cadence: str
+    """``immediate``, ``daily`` or ``weekly``."""
+    next_digest: datetime | None
+    """The next digest slot; None for immediate delivery."""
+    queued: int
+    """Queued deliveries, one per listing and target."""
+    listings: int
+    """Listings with a queued delivery."""
+    failed: int
+    """Queued deliveries that failed at least once and are retried."""
+    last_failure: datetime | None
+    held: int
+    """Queued deliveries held: of shops no longer watched, or of listings without a shop."""
+    next_due: datetime | None
+    """When the earliest of the other queued deliveries is due (sent with the next poll
+    from then on); None if there is none."""
+
+
+def queue_summary(db: sqlite3.Connection) -> list[GroupQueue]:
+    """The queued deliveries per delivery group, the immediate one first."""
+    groups = dict.fromkeys(
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM delivery_groups UNION SELECT group_name FROM notification_outbox "
+            "ORDER BY 1"
+        )
+    )
+    result = []
+    for group in groups:
+        slot, signature = db.execute(
+            """SELECT (SELECT digest_slot FROM delivery_groups WHERE name = ?),
+                      (SELECT signature FROM delivery_schedule WHERE group_name = ?)""",
+            (group, group),
+        ).fetchone()
+        queued, listings, failed, last_failure, held, due = db.execute(
+            f"""SELECT COUNT(*), COUNT(DISTINCT o.listing_id), COALESCE(SUM(o.attempts > 0), 0),
+                      MAX(o.failed), COALESCE(SUM(h.held), 0),
+                      MIN(CASE WHEN NOT h.held THEN MAX(o.queued, COALESCE(o.digest_slot, 0)) END)
+               FROM notification_outbox o JOIN (
+                   SELECT listing_id, {HELD.format(alias="l")} AS held FROM listings l
+               ) h USING (listing_id)
+               WHERE o.group_name = ?""",  # constant condition
+            (group,),
+        ).fetchone()
+        result.append(
+            GroupQueue(
+                name=group or "immediate",
+                cadence=json.loads(signature)[0] if signature else "immediate",
+                next_digest=_time(slot),
+                queued=queued,
+                listings=listings,
+                failed=failed,
+                last_failure=_time(last_failure),
+                held=held,
+                next_due=_time(due),
+            )
+        )
+    return result
+
+
+def _time(value: float | None) -> datetime | None:
+    return None if value is None else datetime.fromtimestamp(value, tz=UTC)
 
 
 class Outbox:
@@ -357,6 +432,16 @@ class Outbox:
         if item.kind == "price_drop":
             return item.price.value >= old.value
         return item.price.value <= old.value
+
+    def failed(self, target: str, items: Iterable[Listing]) -> None:
+        """Count a failed delivery of the queued ``items`` to ``target``."""
+        with self.db:
+            for item in items:
+                self.db.execute(
+                    "UPDATE notification_outbox SET attempts = attempts + 1, failed = ? "
+                    "WHERE target = ? AND listing_id = ?",
+                    (time.time(), target, item.listing_id),
+                )
 
     def acknowledge(self, target: str, items: Iterable[Listing]) -> None:
         group = self.routes[target]

@@ -11,8 +11,10 @@ Schema version 6 (see ``docs/architecture.md`` for a diagram):
   API reports as pending; ``image_url`` and
   ``thumbnail_url`` its main image, looked up again when the listing changes.
 - ``listing_events``: append-only history per listing.
-- ``polls``: one row per poll of a shop, kept for ``poll_history_days``.
-- ``notification_outbox``: the delivery queue, one row per listing and target;
+- ``polls``: one row per poll of a shop, kept for ``poll_history_days``, with the
+  effective poll interval and the Etsy request quota at the time.
+- ``notification_outbox``: the delivery queue, one row per listing and target, with
+  its failed delivery ``attempts`` and the time of the last one (``failed``);
   ``recipient_prices`` holds each group's baseline and
   ``delivery_groups`` its next digest slot, ``delivery_schedule`` the schedule it was
   computed from.
@@ -96,13 +98,23 @@ CREATE TABLE IF NOT EXISTS polls (
     restocked INTEGER NOT NULL DEFAULT 0,
     sold_out  INTEGER NOT NULL DEFAULT 0,
     error     TEXT,
-    shop_id   INTEGER
+    shop_id   INTEGER,
+    interval  INTEGER,
+    quota_limit     INTEGER,
+    quota_remaining INTEGER
 );
 CREATE INDEX IF NOT EXISTS polls_time ON polls (time);
 CREATE TABLE IF NOT EXISTS store_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
     + OUTBOX_SCHEMA
 )
+
+# Columns added during the development of schema 6 (unreleased); a database of an
+# earlier version gets them when upgraded, one created by a 2.0 pre-release when opened
+_ADDED_COLUMNS = {
+    "polls": ("interval INTEGER", "quota_limit INTEGER", "quota_remaining INTEGER"),
+    "notification_outbox": ("attempts INTEGER NOT NULL DEFAULT 0", "failed REAL"),
+}
 
 # Schema of versions up to 1.0.x (user_version 0)
 _LEGACY_COLUMNS = {"listing_id", "request_date", "notified_date", "result"}
@@ -179,6 +191,8 @@ class Event:
     event: str
     details: dict[str, Any]
     title: str
+    shop_id: int | None
+    shop_name: str | None
 
 
 @dataclass(frozen=True)
@@ -196,6 +210,14 @@ class Poll:
     restocked: int
     sold_out: int
     error: str | None
+    shop_id: int | None
+    shop_name: str | None
+    interval: int | None
+    """The effective poll interval in seconds (since 2.0)."""
+    quota_limit: int | None
+    """Etsy's daily request limit for the API key, as reported in this poll."""
+    quota_remaining: int | None
+    """Requests left of it."""
 
 
 @dataclass(frozen=True)
@@ -219,6 +241,9 @@ class StoredListing:
     """The main image, 570 pixels wide; None until looked up, or if there is none."""
     thumbnail_url: str | None
     """The main image, 170 x 135 pixels."""
+    shop_id: int | None
+    """None for a listing of 1.x data not assigned to a shop yet."""
+    shop_name: str | None
 
 
 # Conditions for the status of a listing, see StoredListing.status
@@ -245,7 +270,8 @@ SORTS = {
 
 _STORED_COLUMNS = """
     result, first_seen, last_seen, missing_since, gone_since, sold_out_since,
-    notified_date, filtered, pending, image_url, thumbnail_url
+    notified_date, filtered, pending, image_url, thumbnail_url, shop_id,
+    (SELECT name FROM shops s WHERE s.shop_id = listings.shop_id)
 """
 
 
@@ -272,6 +298,8 @@ def _stored(row: Sequence[Any]) -> StoredListing:
         pending=Notice.model_validate_json(pending).kind if pending else None,
         image_url=row[9],
         thumbnail_url=row[10],
+        shop_id=row[11],
+        shop_name=row[12],
     )
 
 
@@ -412,6 +440,7 @@ class ListingStore:
             else:
                 for statement in _statements(_SCHEMA):
                     self._db.execute(statement)
+            self._add_columns()
             self._db.execute("COMMIT")
         except BaseException:
             self._db.execute("ROLLBACK")
@@ -452,6 +481,14 @@ class ListingStore:
                 """  # only the constant table names are interpolated
             )
         self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _add_columns(self) -> None:
+        for table, added in _ADDED_COLUMNS.items():
+            # only the constant table and column names are interpolated
+            columns = {row[1] for row in self._db.execute(f"PRAGMA table_info({table})")}
+            for column in added:
+                if column.split()[0] not in columns:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
 
     def _upgrade(self, version: int) -> None:
         """Upgrade older listing columns; outbox tables are created by the schema."""
@@ -1116,16 +1153,23 @@ class ListingStore:
         result: SyncResult | None = None,
         error: str | None = None,
         shop_id: int | None = None,
+        interval: float | None = None,
+        quota: tuple[int, int] | None = None,
     ) -> None:
-        """Record a poll (of ``shop_id``) and delete polls older than the retention."""
+        """Record a poll (of ``shop_id``) and delete polls older than the retention.
+
+        ``interval`` is the effective poll interval, ``quota`` Etsy's daily request limit
+        and the requests left of it.
+        """
         now = int(time.time())
         result = result or SyncResult()
         with self._db:
             self._db.execute(
                 """
                 INSERT INTO polls (time, reported, received, complete, new, back, missing,
-                                   gone, filtered, restocked, sold_out, error, shop_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   gone, filtered, restocked, sold_out, error, shop_id,
+                                   interval, quota_limit, quota_remaining)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now,
@@ -1141,6 +1185,8 @@ class ListingStore:
                     result.sold_out,
                     error,
                     shop_id,
+                    None if interval is None else round(interval),
+                    *(quota or (None, None)),
                 ),
             )
             if shop_id is not None:
@@ -1173,19 +1219,24 @@ class ListingStore:
         before: int | None = None,
         limit: int | None = None,
         newest_first: bool = False,
+        shop_id: int | None = None,
+        active_only: bool = False,
     ) -> list[Event]:
         """The recorded events, oldest first unless ``newest_first``.
 
         ``kinds`` keeps only these events, ``text`` those of listings whose title contains
         it (ignoring the case of ASCII letters). ``before`` keeps the events older than the
-        event with this ID, to page through them ``limit`` at a time.
+        event with this ID, to page through them ``limit`` at a time. ``shop_id`` and
+        ``active_only`` select the shops, see ``_shops``.
         """
-        query = """
-            SELECT e.id, e.listing_id, e.time, e.event, e.details, l.result
+        shops, params = _shops(shop_id, active_only, "l.shop_id")
+        query = f"""
+            SELECT e.id, e.listing_id, e.time, e.event, e.details, l.result, l.shop_id, s.name
             FROM listing_events e JOIN listings l USING (listing_id)
-            WHERE e.time >= ?
-        """
-        params: list[Any] = [since]
+            LEFT JOIN shops s ON s.shop_id = l.shop_id
+            WHERE {shops} AND e.time >= ?
+        """  # only the constant condition is interpolated
+        params.append(since)
         if listing_id is not None:
             query += " AND e.listing_id = ?"
             params.append(listing_id)
@@ -1213,6 +1264,8 @@ class ListingStore:
                 event=row[3],
                 details=json.loads(row[4]) if row[4] else {},
                 title=Listing.model_validate_json(row[5]).title,
+                shop_id=row[6],
+                shop_name=row[7],
             )
             for row in self._db.execute(query, params)
         ]
@@ -1239,17 +1292,20 @@ class ListingStore:
         sort: str = "newest",
         before: int | None = None,
         limit: int | None = None,
+        shop_id: int | None = None,
+        active_only: bool = False,
     ) -> list[StoredListing]:
         """The listings in the order ``sort`` (a key of ``SORTS``), the newest by default.
 
         ``status`` (a key of ``STATUSES``) and ``text`` (in the title, ignoring the case of
         ASCII letters) filter them; ``before`` keeps those after the listing with this ID
-        in the order ``newest``, to page through them ``limit`` at a time.
+        in the order ``newest``, to page through them ``limit`` at a time. ``shop_id`` and
+        ``active_only`` select the shops, see ``_shops``.
         """
         if before is not None and sort != "newest":
             raise ValueError("before only works with the order newest")
-        query = f"SELECT {_STORED_COLUMNS} FROM listings WHERE 1"
-        params: list[Any] = []
+        shops, params = _shops(shop_id, active_only)
+        query = f"SELECT {_STORED_COLUMNS} FROM listings WHERE {shops}"  # constant
         if status is not None:
             query += f" AND {STATUSES[status]}"  # only the constant conditions above
         if text:
@@ -1268,11 +1324,26 @@ class ListingStore:
             params.append(limit)
         return [_stored(row) for row in self._db.execute(query, params)]
 
-    def listing_counts(self) -> dict[str, int]:
-        """How many listings have each status."""
+    def listing_counts(
+        self, *, shop_id: int | None = None, active_only: bool = False
+    ) -> dict[str, int]:
+        """How many listings (of the shops, see ``_shops``) have each status."""
         sums = ", ".join(f"COALESCE(SUM({condition}), 0)" for condition in STATUSES.values())
-        row = self._db.execute(f"SELECT {sums} FROM listings").fetchone()  # constant
+        shops, params = _shops(shop_id, active_only)
+        row = self._db.execute(
+            f"SELECT {sums} FROM listings WHERE {shops}",  # constant conditions
+            params,
+        ).fetchone()
         return dict(zip(STATUSES, row, strict=True))
+
+    def pending_count(self, shop_id: int) -> int:
+        """How many listings of the shop have a notification waiting."""
+        return int(
+            self._db.execute(
+                "SELECT COUNT(*) FROM listings WHERE shop_id = ? AND pending IS NOT NULL",
+                (shop_id,),
+            ).fetchone()[0]
+        )
 
     # -- images ---------------------------------------------------------------
 
@@ -1345,24 +1416,33 @@ class ListingStore:
         before: int | None = None,
         limit: int | None = None,
         newest_first: bool = False,
+        shop_id: int | None = None,
+        active_only: bool = False,
+        succeeded: bool = False,
     ) -> list[Poll]:
         """The recorded polls, oldest first unless ``newest_first``.
 
         ``before`` keeps the polls older than the poll with this ID, to page through them
-        ``limit`` at a time.
+        ``limit`` at a time. ``shop_id`` and ``active_only`` select the shops, see
+        ``_shops``; ``succeeded`` keeps the polls that got the listings from Etsy.
         """
-        query = """
-            SELECT id, time, reported, received, complete, new, back, missing, gone, filtered,
-                   restocked, sold_out, error
-            FROM polls WHERE time >= ?
-        """
-        params: list[Any] = [since]
+        shops, params = _shops(shop_id, active_only, "p.shop_id")
+        query = f"""
+            SELECT p.id, p.time, p.reported, p.received, p.complete, p.new, p.back, p.missing,
+                   p.gone, p.filtered, p.restocked, p.sold_out, p.error, p.shop_id, s.name,
+                   p.interval, p.quota_limit, p.quota_remaining
+            FROM polls p LEFT JOIN shops s ON s.shop_id = p.shop_id
+            WHERE {shops} AND p.time >= ?
+        """  # only the constant condition is interpolated
+        params.append(since)
+        if succeeded:
+            query += " AND p.reported IS NOT NULL"
         if before is not None:
             self._check_cursor("polls", "id", before)
-            query += " AND (time, id) < (SELECT time, id FROM polls WHERE id = ?)"
+            query += " AND (p.time, p.id) < (SELECT time, id FROM polls WHERE id = ?)"
             params.append(before)
         order = "DESC" if newest_first else "ASC"
-        query += f" ORDER BY time {order}, id {order}"
+        query += f" ORDER BY p.time {order}, p.id {order}"
         if limit is not None:
             query += " LIMIT ?"
             params.append(limit)
@@ -1381,6 +1461,11 @@ class ListingStore:
                 restocked=row[10],
                 sold_out=row[11],
                 error=row[12],
+                shop_id=row[13],
+                shop_name=row[14],
+                interval=row[15],
+                quota_limit=row[16],
+                quota_remaining=row[17],
             )
             for row in self._db.execute(query, params)
         ]
@@ -1389,6 +1474,24 @@ class ListingStore:
 def _scope(shop_id: int | None, column: str = "shop_id") -> tuple[str, tuple[int, ...]]:
     """SQL condition (with its parameters) for the rows of a shop; all rows without one."""
     return ("1", ()) if shop_id is None else (f"{column} = ?", (shop_id,))
+
+
+def _shops(
+    shop_id: int | None, active_only: bool, column: str = "shop_id"
+) -> tuple[str, list[Any]]:
+    """SQL condition (with its parameters) for the rows of the shop ``shop_id``.
+
+    Without one, all rows; with ``active_only`` all but those of shops no longer watched -
+    rows without a shop (1.x data not assigned yet) are kept.
+    """
+    if shop_id is not None:
+        return f"{column} = ?", [shop_id]
+    if active_only:
+        return (
+            f"({column} IS NULL OR {column} NOT IN (SELECT shop_id FROM shops WHERE active = 0))",
+            [],
+        )
+    return "1", []
 
 
 def _escape_like(text: str) -> str:

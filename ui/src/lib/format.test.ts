@@ -64,7 +64,12 @@ describe('Formatter', () => {
 			filtered: 1,
 			restocked: 0,
 			sold_out: 1,
-			error: null
+			error: null,
+			shop_id: 1,
+			shop_name: 'mabgraves',
+			interval: 300,
+			quota_limit: null,
+			quota_remaining: null
 		};
 		expect(f.pollChanges(poll)).toBe('2 new, 1 sold out, 1 filtered');
 		expect(f.pollChanges({ ...poll, new: 0, filtered: 0, sold_out: 0 })).toBe('');

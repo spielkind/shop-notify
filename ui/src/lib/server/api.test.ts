@@ -85,6 +85,9 @@ describe('Api', () => {
 			version: '',
 			schema_version: 0,
 			last_poll: null,
+			interval: null,
+			quota: null,
+			shops: [],
 			error: 'No database'
 		});
 		const broken = new Api('http://api', async () => json(500, { error: 'Internal error' }));
