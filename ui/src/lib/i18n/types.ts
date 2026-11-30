@@ -16,6 +16,9 @@ export interface Messages {
 		polls: string;
 		notifications: string;
 		menu: string;
+		/** Labels of the navigation for wide and for narrow screens. */
+		main: string;
+		mobile: string;
 		logout: string;
 		signedInAs: (user: string) => string;
 	};
@@ -66,6 +69,8 @@ export interface Messages {
 		pending: string;
 		interval: string;
 		every: (duration: string) => string;
+		/** Instead of ``every`` for one unit, e.g. "every hour". */
+		everyOne: Record<'minute' | 'hour' | 'day', string>;
 		quota: string;
 		quotaLeft: (remaining: string, limit: string) => string;
 		notPolledYet: string;

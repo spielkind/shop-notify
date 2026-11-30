@@ -25,7 +25,10 @@ const round = (n: number) => Math.round(n * 10) / 10;
  * prices in the currency of the latest one are drawn (a shop rarely changes its currency).
  */
 export function priceChart(prices: PricePoint[], now: number): PriceChart | null {
-	const priced = prices.filter((point): point is { time: string; price: Money } => !!point.price);
+	const priced = prices.filter(
+		(point): point is { time: string; price: Money } =>
+			!!point.price && Number.isFinite(Date.parse(point.time))
+	);
 	const latest = priced.at(-1);
 	if (!latest) {
 		return null;

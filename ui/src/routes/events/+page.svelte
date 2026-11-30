@@ -74,7 +74,12 @@
 {#each days as day (day.key)}
 	<section class="day">
 		<h2><time datetime={day.key}>{day.label}</time></h2>
-		<EventTable events={day.events} {f} showShop={several && data.shop === null} />
+		<EventTable
+			events={day.events}
+			{f}
+			showShop={several && data.shop === null}
+			shop={data.shop}
+		/>
 	</section>
 {:else}
 	<p>{f.t.events.none}</p>

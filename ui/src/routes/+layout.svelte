@@ -19,7 +19,8 @@
 	);
 	// The shop selection keeps the page, but not its filters (they may not fit another shop)
 	const shopLinks = $derived(
-		data.shops.length > 1
+		// The notification queue is the same for all shops
+		data.shops.length > 1 && page.url.pathname !== resolve('/notifications')
 			? [
 					{ id: null, label: f.t.shops.all },
 					...data.shops.map((shop) => ({
@@ -48,12 +49,12 @@
 	<header>
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolved in withShop -->
 		<a class="brand" href={withShop(resolve('/'), data.shop)}>{f.t.appName}</a>
-		<nav class="wide">
+		<nav class="wide" aria-label={f.t.nav.main}>
 			{@render navLinks()}
 		</nav>
 		<details class="menu">
 			<summary>{f.t.nav.menu}</summary>
-			<nav>
+			<nav aria-label={f.t.nav.mobile}>
 				{@render navLinks()}
 			</nav>
 		</details>

@@ -9,6 +9,8 @@ vor = "vor"
 Tage = "Tage"
 # German ("alle 5 Minuten" = "every 5 minutes")
 alle = "alle"
+# German ("die Suche grenzt sie ein" = "the search narrows them down")
+sie = "sie"
 
 [files]
 # German translation of the web UI

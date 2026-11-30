@@ -14,8 +14,10 @@ export const de: Messages = {
 		polls: 'Abfragen',
 		notifications: 'Benachrichtigungen',
 		menu: 'Menü',
+		main: 'Hauptnavigation',
+		mobile: 'Navigation (Menü)',
 		logout: 'Abmelden',
-		signedInAs: (user) => `Angemeldet also ${user}`
+		signedInAs: (user) => `Angemeldet als ${user}`
 	},
 
 	shops: {
@@ -40,8 +42,8 @@ export const de: Messages = {
 		tooManyAttempts: (minutes) =>
 			`Zu viele Fehlversuche. Bitte in ${plural(minutes, 'Minute', 'Minuten')} erneut versuchen.`,
 		noAddress:
-			'Anmelden ist nicht möglich: Der Server ist nicht richtig eingerichtet (Client-Address fehlt).',
-		noUsers: 'Es ist noch kein Konto eingerichtet. Lege eines auf dem Server an:',
+			'Anmelden ist nicht möglich: Der Server ist nicht richtig eingerichtet (Client-Adresse fehlt).',
+		noUsers: 'Es ist noch kein Konto eingerichtet. Ein Konto wird auf dem Server angelegt mit:',
 		noUsersCommand: 'docker compose exec ui shop-notify-ui set-password admin'
 	},
 
@@ -60,7 +62,7 @@ export const de: Messages = {
 		never: 'nie',
 		newThisWeek: 'Neu in den letzten 7 Tagen',
 		lastError: 'Letzter Fehler',
-		stale: 'Seit längerem keine erfolgreiche Abfrage – bitte den Poller prüfen.',
+		stale: 'Seit Längerem keine erfolgreiche Abfrage – bitte den Poller prüfen.',
 		notify: 'Empfänger-Tags',
 		notifyUntagged: 'keine – nur Empfänger ohne Shop-Tags',
 		filters: 'Eigene Filter',
@@ -68,6 +70,7 @@ export const de: Messages = {
 		pending: 'Wartende Benachrichtigungen',
 		interval: 'Abfrageintervall',
 		every: (duration) => `alle ${duration}`,
+		everyOne: { minute: 'jede Minute', hour: 'stündlich', day: 'täglich' },
 		quota: 'Verbleibende Etsy-Anfragen heute',
 		quotaLeft: (remaining, limit) => `${remaining} von ${limit}`,
 		notPolledYet: 'Noch nicht abgefragt.'
@@ -75,7 +78,7 @@ export const de: Messages = {
 
 	notifications: {
 		title: 'Benachrichtigungen',
-		intro: 'Noch zu sendende Benachrichtigungen je Zustellgruppe. Die Empfänger selbst werden nicht angezeigt.',
+		intro: 'Noch zu sendende Benachrichtigungen je Zustellgruppe, für alle Shops. Die Empfänger selbst werden nicht angezeigt.',
 		group: 'Gruppe',
 		immediate: 'Sofort',
 		cadence: 'Versand',
@@ -89,8 +92,8 @@ export const de: Messages = {
 		listings: (n) => plural(n, 'Artikel', 'Artikel'),
 		failed: 'Fehlgeschlagen',
 		lastFailure: (time) => `zuletzt ${time}`,
-		held: 'Zurückgehalten für ihren Shop',
-		nextDue: 'Nächste fällig',
+		held: 'Für ihren Shop zurückgehalten',
+		nextDue: 'Nächste Fälligkeit',
 		nextPoll: 'mit der nächsten Abfrage',
 		none: 'Nichts in der Warteschlange.',
 		waiting: (n) =>
@@ -101,7 +104,7 @@ export const de: Messages = {
 		title: 'Artikel',
 		status: 'Status',
 		all: 'Alle',
-		search: 'Title enthält',
+		search: 'Titel enthält',
 		apply: 'Anzeigen',
 		none: 'Keine passenden Artikel.',
 		sort: 'Sortieren nach',
@@ -110,11 +113,11 @@ export const de: Messages = {
 			oldest: 'Älteste zuerst',
 			price_asc: 'Niedrigster Preis',
 			price_desc: 'Höchster Preis',
-			title: 'Title',
+			title: 'Titel',
 			changed: 'Zuletzt geändert',
 			stock: 'Größter Bestand'
 		},
-		tooMany: (shown) => `Nur die ersten ${shown} werden angezeigt – die Such grenzt sie in.`,
+		tooMany: (shown) => `Nur die ersten ${shown} werden angezeigt – die Suche grenzt sie ein.`,
 		inStock: (n) => `${n} auf Lager`,
 		noImage: 'Kein Bild'
 	},
@@ -124,7 +127,7 @@ export const de: Messages = {
 		filter: 'Filter',
 		eventType: 'Ereignis',
 		allTypes: 'Alle Ereignisse',
-		search: 'Title enthält',
+		search: 'Titel enthält',
 		searchPlaceholder: 'z. B. Ring',
 		listingId: 'Artikel-ID',
 		apply: 'Anwenden',
@@ -204,7 +207,7 @@ export const de: Messages = {
 		removed: 'Entfernt',
 		low_stock: 'Geringer Bestand',
 		price_changed: 'Preis geändert',
-		title_changed: 'Title geändert'
+		title_changed: 'Titel geändert'
 	},
 
 	notice: {
@@ -227,17 +230,17 @@ export const de: Messages = {
 		old: 'vorher',
 		new: 'jetzt',
 		since: 'zuletzt gesehen',
-		seconds: 'fehlte',
+		seconds: 'fehlte für',
 		last_seen: 'zuletzt gesehen',
 		sold_out_since: 'ausverkauft seit',
 		reason: 'Grund',
-		kind: 'also'
+		kind: 'als'
 	},
 
 	count: {
 		new: (n) => `${n} neu`,
-		back: (n) => `${n} zurück`,
-		missing: (n) => `${n} fehlen`,
+		back: (n) => `${n} wieder da`,
+		missing: (n) => `${n} ${n === 1 ? 'fehlt' : 'fehlen'}`,
 		gone: (n) => `${n} weg`,
 		sold_out: (n) => `${n} ausverkauft`,
 		restocked: (n) => `${n} wieder auf Lager`,
@@ -248,7 +251,7 @@ export const de: Messages = {
 		title: (status) => `Fehler ${status}`,
 		notFound: 'Diese Seite gibt es nicht.',
 		unavailable:
-			'Der Verlauf ist gerade nicht verfügbar – Shop Notify started vielleicht gerade oder aktualisiert seine Datenbank.',
+			'Der Verlauf ist gerade nicht verfügbar – Shop Notify startet vielleicht gerade oder aktualisiert seine Datenbank.',
 		unexpected: 'Etwas ist schiefgelaufen.'
 	}
 };

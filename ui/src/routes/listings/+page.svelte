@@ -2,7 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { safeUrl } from '#lib/links.ts';
 	import { localize } from '#lib/localize.ts';
-	import { shopName } from '#lib/shops.ts';
+	import { shopName, withShop } from '#lib/shops.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -11,6 +11,10 @@
 	const total = $derived(
 		data.counts.listed + data.counts.missing + data.counts.sold_out + data.counts.gone
 	);
+
+	function listingHref(id: number): string {
+		return withShop(resolve('/listings/[id]', { id: String(id) }), data.shop);
+	}
 
 	function label(status: string): string {
 		return status === 'all'
@@ -72,7 +76,8 @@
 			{@const thumbnail = safeUrl(item.thumbnail_url)}
 			{@const image = safeUrl(item.image_url)}
 			<li class="card">
-				<a href={resolve('/listings/[id]', { id: String(item.listing.listing_id) })}>
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolved in listingHref -->
+				<a href={listingHref(item.listing.listing_id)}>
 					{#if image}
 						<img
 							src={thumbnail ?? image}

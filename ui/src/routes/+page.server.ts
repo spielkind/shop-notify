@@ -18,15 +18,21 @@ export const load: PageServerLoad = async ({ parent }) => {
 	const since = new Date(now - WEEK).toISOString().replace(/\.\d+Z$/, 'Z');
 	const [events, ...news] = await Promise.all([
 		fromApi(api.events({ limit: 10, shop: shop ?? undefined })),
+		// A failed count only leaves out the count, not the whole overview
 		...selected.map((item) =>
-			fromApi(api.events({ event: 'new', shop: item.shop_id, since, limit: MAX_NEW }))
+			api
+				.events({ event: 'new', shop: item.shop_id, since, limit: MAX_NEW })
+				.catch((e: unknown) => {
+					console.error(`API error counting new listings: ${(e as Error).message}`);
+					return null;
+				})
 		)
 	]);
 	const cards = selected.map((info, i) => ({
 		info,
 		health: health.shops.find((item) => item.shop_id === info.shop_id) ?? null,
-		newThisWeek: news[i]!.events.length,
-		moreNew: news[i]!.next !== null
+		newThisWeek: news[i]?.events.length ?? null,
+		moreNew: news[i]?.next != null
 	}));
 	return { health, cards, events: events.events, now };
 };

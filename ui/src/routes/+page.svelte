@@ -71,12 +71,16 @@
 						</a>
 					</dd>
 					<dt>{f.t.overview.newThisWeek}</dt>
-					<dd>{f.number(card.newThisWeek)}{card.moreNew ? '+' : ''}</dd>
+					<dd>
+						{card.newThisWeek === null
+							? '–'
+							: `${f.number(card.newThisWeek)}${card.moreNew ? '+' : ''}`}
+					</dd>
 					<dt>{f.t.overview.pending}</dt>
 					<dd>{f.number(info.pending)}</dd>
 					{#if interval !== null}
 						<dt>{f.t.overview.interval}</dt>
-						<dd>{f.t.overview.every(f.duration(interval))}</dd>
+						<dd>{f.every(interval)}</dd>
 					{/if}
 					{#if poll?.quota_limit != null && poll.quota_remaining != null}
 						<dt>{f.t.overview.quota}</dt>
@@ -107,7 +111,12 @@
 	<section>
 		<h2>{f.t.overview.recentEvents}</h2>
 		{#if data.events.length}
-			<EventTable events={data.events} {f} showShop={several && data.shop === null} />
+			<EventTable
+				events={data.events}
+				{f}
+				showShop={several && data.shop === null}
+				shop={data.shop}
+			/>
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolved in withShop -->
 			<p><a href={withShop(resolve('/events'), data.shop)}>{f.t.overview.allEvents} →</a></p>
 		{:else}

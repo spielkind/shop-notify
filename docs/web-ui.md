@@ -15,12 +15,12 @@ A small web interface for the history that Shop Notify records: the state of eac
 - **Listings:** cards with picture, price and stock; tabs per status, a title search and the order.
 - **Events:** grouped by day (Today, Yesterday, then the date – in the time zone `TZ`), filtered by event type, title, listing ID and shop.
 - **Polls:** each poll with its result and changes.
-- **Notifications:** per delivery group (immediate, or a [digest group](notifications.md#quiet-hours-and-recipient-digests)) how often it is sent, the next digest, the queued deliveries, failed ones (and the last failure), those held for their shop, and when the next is due; plus the listings with a notification not queued for any recipient yet. The recipients themselves are never shown.
+- **Notifications:** per delivery group (immediate, or a [digest group](notifications.md#quiet-hours-and-recipient-digests)) how often it is sent, the next digest, the queued deliveries, failed ones (and the last failure), those held for their shop, and when the next is due; plus the listings with a notification not queued for any recipient yet. The queue is shared by all shops, so this page has no shop selection. The recipients themselves are never shown.
 - **Listing:** its state, shop, times, a price history chart (a step line from the first price until now, with the lowest and highest price; also as a table for screen readers) and all its events.
 
 ### Several shops
 
-With [several shops](multiple-shops.md), a selection "All shops / Shop A / Shop B" appears below the navigation. Choosing a shop adds `?shop=ID` to the address; the navigation, filters and further pages keep it, so a link to a page of one shop can be bookmarked. With all shops, the listings, events and polls name the shop of each item. Only the watched shops appear – the data of shops no longer watched is kept by the poller but not shown. With a single shop, there is no selection and the pages look as before.
+With [several shops](multiple-shops.md), a selection "All shops / Shop A / Shop B" appears below the navigation. Choosing a shop adds `?shop=ID` to the address; the navigation, filters and further pages keep it, so a link to a page of one shop can be bookmarked. With all shops, the listings, events and polls name the shop of each item. Only the watched shops appear – the data of shops no longer watched is kept by the poller but not shown, and their listings' pages answer "not found". With a single shop, there is no selection and the pages look as before.
 
 ### Small screens
 

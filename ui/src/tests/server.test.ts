@@ -330,6 +330,20 @@ describe('overview', () => {
 		]);
 	});
 
+	it('leaves out a count of new listings that failed', async () => {
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		testContext((url) =>
+			url.pathname === '/api/health'
+				? [200, health]
+				: url.searchParams.has('event')
+					? [500, { error: 'bug' }]
+					: [200, { events: [], next: null }]
+		);
+		const data = await loaded(overview.load, { parent: parent() });
+		expect(data.cards[0]).toMatchObject({ newThisWeek: null, moreNew: false });
+		expect(log).toHaveBeenCalledWith('API error counting new listings: bug');
+	});
+
 	it('shows only the selected shop', async () => {
 		const second = shopInfo({ shop_id: 2 });
 		const { requests } = testContext(
@@ -474,10 +488,31 @@ describe('listing', () => {
 		const detail = { listing: storedListing(), events: [event()], prices: [] };
 		testContext(api({ '/api/listings/1001': [200, detail] }));
 		vi.spyOn(Date, 'now').mockReturnValue(42);
-		expect(await call(listingPage.load, { params: { id: '1001' } })).toEqual({
+		expect(await call(listingPage.load, { params: { id: '1001' }, parent: parent() })).toEqual({
 			...detail,
 			now: 42
 		});
+	});
+
+	it('also loads a listing not assigned to a shop yet', async () => {
+		const detail = {
+			listing: storedListing({ shop_id: null, shop_name: null }),
+			events: [],
+			prices: []
+		};
+		testContext(api({ '/api/listings/1001': [200, detail] }));
+		expect(
+			await loaded(listingPage.load, { params: { id: '1001' }, parent: parent() })
+		).toMatchObject(detail);
+	});
+
+	it('answers 404 for a listing of a shop no longer watched', async () => {
+		const detail = { listing: storedListing({ shop_id: 9 }), events: [], prices: [] };
+		testContext(api({ '/api/listings/1001': [200, detail] }));
+		const error = await thrown(() =>
+			call(listingPage.load, { params: { id: '1001' }, parent: parent() })
+		);
+		expect(isHttpError(error, 404)).toBe(true);
 	});
 
 	it.each(['abc', '0', '1234567890123456'])('answers 404 for the ID %s', async (id) => {
@@ -488,7 +523,9 @@ describe('listing', () => {
 
 	it('answers 404 for an unknown listing', async () => {
 		testContext(api({ '/api/listings/7': [404, { error: 'unknown' }] }));
-		const error = await thrown(() => call(listingPage.load, { params: { id: '7' } }));
+		const error = await thrown(() =>
+			call(listingPage.load, { params: { id: '7' }, parent: parent() })
+		);
 		expect(isHttpError(error, 404)).toBe(true);
 	});
 });

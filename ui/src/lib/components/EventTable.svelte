@@ -2,14 +2,26 @@
 	import { resolve } from '$app/paths';
 	import type { Event } from '#lib/api-types.ts';
 	import type { Formatter } from '#lib/format.ts';
-	import { shopName } from '#lib/shops.ts';
+	import { shopName, withShop } from '#lib/shops.ts';
 
 	let {
 		events,
 		f,
 		showListing = true,
-		showShop = false
-	}: { events: Event[]; f: Formatter; showListing?: boolean; showShop?: boolean } = $props();
+		showShop = false,
+		shop = null
+	}: {
+		events: Event[];
+		f: Formatter;
+		showListing?: boolean;
+		showShop?: boolean;
+		/** The selected shop, kept in the links. */
+		shop?: number | null;
+	} = $props();
+
+	function listingHref(id: number): string {
+		return withShop(resolve('/listings/[id]', { id: String(id) }), shop);
+	}
 </script>
 
 <table class="stack">
@@ -30,7 +42,8 @@
 				</td>
 				{#if showListing}
 					<td class="title" data-label={f.t.columns.listing}>
-						<a href={resolve('/listings/[id]', { id: String(event.listing_id) })}>
+						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolved in listingHref -->
+						<a href={listingHref(event.listing_id)}>
 							{event.title}
 						</a>
 					</td>

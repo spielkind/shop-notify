@@ -13,6 +13,8 @@ export const en: Messages = {
 		polls: 'Polls',
 		notifications: 'Notifications',
 		menu: 'Menu',
+		main: 'Main',
+		mobile: 'Main (menu)',
 		logout: 'Sign out',
 		signedInAs: (user) => `Signed in as ${user}`
 	},
@@ -67,6 +69,7 @@ export const en: Messages = {
 		pending: 'Notifications waiting',
 		interval: 'Poll interval',
 		every: (duration) => `every ${duration}`,
+		everyOne: { minute: 'every minute', hour: 'every hour', day: 'every day' },
 		quota: 'Etsy requests left today',
 		quotaLeft: (remaining, limit) => `${remaining} of ${limit}`,
 		notPolledYet: 'Not polled yet.'
@@ -74,7 +77,7 @@ export const en: Messages = {
 
 	notifications: {
 		title: 'Notifications',
-		intro: 'Notifications waiting to be sent, per delivery group. The recipients themselves are not shown.',
+		intro: 'Notifications waiting to be sent, per delivery group, for all shops. The recipients themselves are not shown.',
 		group: 'Group',
 		immediate: 'Immediate',
 		cadence: 'Sent',

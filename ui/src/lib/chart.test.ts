@@ -44,6 +44,20 @@ describe('priceChart', () => {
 		expect(chart.path).toBe('M8 80H592');
 	});
 
+	it('skips prices with an invalid time', () => {
+		const chart = priceChart(
+			[
+				{ time: 'yesterday', price: eur(100) },
+				{ time: '2026-10-01T00:00:00Z', price: eur(2000) },
+				{ time: '', price: eur(9000) }
+			],
+			Date.parse('2026-10-02T00:00:00Z')
+		)!;
+		expect(chart.points.map((point) => point.time)).toEqual(['2026-10-01T00:00:00Z']);
+		expect(chart.highest.price).toEqual(eur(2000));
+		expect(priceChart([{ time: 'x', price: eur(1) }], 0)).toBeNull();
+	});
+
 	it('needs a price', () => {
 		expect(priceChart([], 0)).toBeNull();
 		expect(priceChart([{ time: '2026-10-01T00:00:00Z', price: null }], 0)).toBeNull();

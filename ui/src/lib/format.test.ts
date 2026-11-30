@@ -133,3 +133,24 @@ describe('relative times and days', () => {
 		expect(f.number(4900)).toBe('4,900');
 	});
 });
+
+describe('every', () => {
+	it.each([
+		[60, 'every minute'],
+		[300, 'every 5 minutes'],
+		[3600, 'every hour'],
+		[5400, 'every 1.5 hours'],
+		[3 * 86400, 'every 3 days']
+	])('%i seconds: %s', (seconds, text) => {
+		expect(f.every(seconds)).toBe(text);
+	});
+
+	it('is translated', () => {
+		const de = localize({ language: 'de', timeZone: 'UTC' });
+		expect([de.every(60), de.every(3600), de.every(300)]).toEqual([
+			'jede Minute',
+			'stündlich',
+			'alle 5 Minuten'
+		]);
+	});
+});

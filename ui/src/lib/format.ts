@@ -123,13 +123,24 @@ export class Formatter {
 		}
 	}
 
+	#unit(seconds: number): [number, 'minute' | 'hour' | 'day'] {
+		return seconds < 3600
+			? [seconds / 60, 'minute']
+			: seconds < 2 * 86400
+				? [seconds / 3600, 'hour']
+				: [seconds / 86400, 'day'];
+	}
+
+	/** How often, e.g. "every 5 minutes" or "every hour". */
+	every(seconds: number): string {
+		const [value, unit] = this.#unit(seconds);
+		return value === 1
+			? this.t.overview.everyOne[unit]
+			: this.t.overview.every(this.duration(seconds));
+	}
+
 	duration(seconds: number): string {
-		const [value, unit] =
-			seconds < 3600
-				? [seconds / 60, 'minute']
-				: seconds < 2 * 86400
-					? [seconds / 3600, 'hour']
-					: [seconds / 86400, 'day'];
+		const [value, unit] = this.#unit(seconds);
 		return new Intl.NumberFormat(this.t.locale, {
 			style: 'unit',
 			unit,

@@ -70,6 +70,17 @@ describe('languages', () => {
 		expect(de.login.tooManyAttempts(1)).toContain('in 1 Minute erneut');
 		expect(de.login.tooManyAttempts(15)).toContain('in 15 Minuten erneut');
 		expect(de.notifications.waiting(1234)).toMatch(/^1\.234 Artikel/);
+		expect(de.nav.signedInAs('admin')).toBe('Angemeldet also admin');
+		expect(de.listings.tooMany(500)).toBe(
+			'Nur die ersten 500 werden angezeigt – die Such grenzt sie in.'
+		);
+		expect([de.count.missing(1), de.count.missing(2)]).toEqual(['1 fehlt', '2 fehlen']);
+		expect([de.listings.search, de.listings.sorts.title, de.event.title_changed]).toEqual([
+			'Title enthält',
+			'Title',
+			'Title geändert'
+		]);
+		expect(de.detail.kind).toBe('also');
 	});
 
 	it('fills in numbers', () => {
