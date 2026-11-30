@@ -738,3 +738,26 @@ def test_a_notification_without_its_group_counts_for_all_groups(tmp_path: Path) 
         store.configure_delivery({"a": ""}, Schedule())
         assert _ready(store) == {}
         assert store.pending() == []
+
+
+def test_a_held_digest_waits_for_the_next_slot(tmp_path: Path) -> None:
+    path = tmp_path / "test.db"
+    schedule = Schedule(groups={"d": "daily"})
+    start = time.time()
+    first = schedule.next_slot("d", start)
+    second = schedule.next_slot("d", first + 60)
+    with patch("time.time", return_value=start), ListingStore(path) as store:
+        store.register_shops([Shop(1), Shop(2)])
+        store.configure_delivery({"t": "d"}, schedule)
+        store.sync([make_listing(10)], shop_id=2)
+    # Shop 2 isn't watched while its digest is due
+    with patch("time.time", return_value=first + 60), ListingStore(path) as store:
+        store.register_shops([Shop(1)])
+        outbox = store.configure_delivery({"t": "d"}, schedule)
+        assert outbox.ready(first + 60) == {}
+        outbox.advance_slots(first + 60)
+    with patch("time.time", return_value=first + 120), ListingStore(path) as store:
+        store.register_shops([Shop(1), Shop(2)])
+        outbox = store.configure_delivery({"t": "d"}, schedule)
+        assert outbox.ready(first + 120) == {}  # no extra digest
+        assert [item.listing_id for item in outbox.ready(second)["t"]] == [10]

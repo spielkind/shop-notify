@@ -419,12 +419,22 @@ class Outbox:
             return
         # Failed rows keep their own due slot. New arrivals belong to the next
         # slot, rather than producing extra digests for already-successful targets.
+        # Held rows (see HELD) aren't delivered, so they wait for the next slot too
+        # instead of making an extra digest once they are released.
         with self.db:
             for group in set(self.routes.values()) & self.schedule.groups.keys():
+                slot = self.schedule.next_slot(group, now)
                 self.db.execute(
                     "UPDATE delivery_groups SET digest_slot = ? "
                     "WHERE name = ? AND digest_slot <= ?",
-                    (self.schedule.next_slot(group, now), group, now),
+                    (slot, group, now),
+                )
+                self.db.execute(
+                    f"""UPDATE notification_outbox SET digest_slot = ?
+                        WHERE group_name = ? AND digest_slot <= ? AND listing_id IN (
+                            SELECT listing_id FROM listings l WHERE {HELD.format(alias="l")})
+                    """,  # constant condition
+                    (slot, group, now),
                 )
 
     def clear_finished(self) -> None:
