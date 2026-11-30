@@ -9,9 +9,11 @@ vor = "vor"
 Tage = "Tage"
 # German ("alle 5 Minuten" = "every 5 minutes")
 alle = "alle"
-# German ("die Suche grenzt sie ein" = "the search narrows them down")
-sie = "sie"
 
 [files]
 # German translation of the web UI
-extend-exclude = ["ui/src/lib/i18n/de.ts"]
+extend-exclude = [
+  "ui/src/lib/i18n/de.ts",
+  # its tests of the German texts
+  "ui/src/lib/i18n/i18n.test.ts",
+]

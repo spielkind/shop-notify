@@ -79,7 +79,7 @@ export const de: Messages = {
 	notifications: {
 		title: 'Benachrichtigungen',
 		intro: 'Noch zu sendende Benachrichtigungen je Zustellgruppe, für alle Shops. Die Empfänger selbst werden nicht angezeigt.',
-		group: 'Gruppe',
+		group: 'Zustellgruppe',
 		immediate: 'Sofort',
 		cadence: 'Versand',
 		cadences: {
@@ -92,7 +92,7 @@ export const de: Messages = {
 		listings: (n) => plural(n, 'Artikel', 'Artikel'),
 		failed: 'Fehlgeschlagen',
 		lastFailure: (time) => `zuletzt ${time}`,
-		held: 'Für ihren Shop zurückgehalten',
+		held: 'Zurückgehalten',
 		nextDue: 'Nächste Fälligkeit',
 		nextPoll: 'mit der nächsten Abfrage',
 		none: 'Nichts in der Warteschlange.',
@@ -105,7 +105,7 @@ export const de: Messages = {
 		status: 'Status',
 		all: 'Alle',
 		search: 'Titel enthält',
-		apply: 'Anzeigen',
+		apply: 'Anwenden',
 		none: 'Keine passenden Artikel.',
 		sort: 'Sortieren nach',
 		sorts: {
@@ -239,12 +239,12 @@ export const de: Messages = {
 
 	count: {
 		new: (n) => `${n} neu`,
-		back: (n) => `${n} wieder da`,
+		back: (n) => `${n} wieder im Shop`,
 		missing: (n) => `${n} ${n === 1 ? 'fehlt' : 'fehlen'}`,
 		gone: (n) => `${n} weg`,
 		sold_out: (n) => `${n} ausverkauft`,
 		restocked: (n) => `${n} wieder auf Lager`,
-		filtered: (n) => `${n} gefiltert`
+		filtered: (n) => `${n} herausgefiltert`
 	},
 
 	errors: {
