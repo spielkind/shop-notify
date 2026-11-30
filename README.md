@@ -5,19 +5,20 @@
 | Name                              |    Stmts |     Miss |   Branch |   BrPart |    Cover |   Missing |
 |---------------------------------- | -------: | -------: | -------: | -------: | -------: | --------: |
 | src/shop\_notify/\_\_init\_\_.py  |        2 |        0 |        0 |        0 |     100% |           |
-| src/shop\_notify/\_\_main\_\_.py  |      290 |        0 |       86 |        0 |     100% |           |
-| src/shop\_notify/api.py           |      204 |        0 |       14 |        0 |     100% |           |
-| src/shop\_notify/config.py        |       98 |        0 |        6 |        0 |     100% |           |
-| src/shop\_notify/db.py            |      454 |        0 |      150 |        0 |     100% |           |
+| src/shop\_notify/\_\_main\_\_.py  |      339 |        0 |      108 |        0 |     100% |           |
+| src/shop\_notify/api.py           |      301 |        0 |       26 |        0 |     100% |           |
+| src/shop\_notify/config.py        |      114 |        0 |        8 |        0 |     100% |           |
+| src/shop\_notify/db.py            |      555 |        0 |      198 |        0 |     100% |           |
 | src/shop\_notify/etsy.py          |      161 |        0 |       34 |        0 |     100% |           |
-| src/shop\_notify/filters.py       |      149 |        0 |       36 |        0 |     100% |           |
-| src/shop\_notify/models.py        |       66 |        0 |        2 |        0 |     100% |           |
-| src/shop\_notify/notifications.py |      282 |        0 |       96 |        0 |     100% |           |
-| src/shop\_notify/outbox.py        |      140 |        0 |       56 |        0 |     100% |           |
-| src/shop\_notify/poller.py        |      156 |        0 |       58 |        0 |     100% |           |
+| src/shop\_notify/filters.py       |      160 |        0 |       40 |        0 |     100% |           |
+| src/shop\_notify/models.py        |       68 |        0 |        2 |        0 |     100% |           |
+| src/shop\_notify/notifications.py |      311 |        0 |      102 |        0 |     100% |           |
+| src/shop\_notify/outbox.py        |      186 |        0 |       62 |        0 |     100% |           |
+| src/shop\_notify/poller.py        |      175 |        0 |       60 |        0 |     100% |           |
 | src/shop\_notify/scheduling.py    |       61 |        0 |       26 |        0 |     100% |           |
+| src/shop\_notify/shops.py         |      142 |        0 |       40 |        0 |     100% |           |
 | src/shop\_notify/systemd.py       |       37 |        0 |        6 |        0 |     100% |           |
-| **TOTAL**                         | **2100** |    **0** |  **570** |    **0** | **100%** |           |
+| **TOTAL**                         | **2612** |    **0** |  **712** |    **0** | **100%** |           |
 
 
 ## Setup coverage badge
