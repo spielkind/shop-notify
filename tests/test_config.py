@@ -8,6 +8,7 @@ from shop_notify.config import Settings
 _ENV_KEYS = (
     "ETSY_SHOP_ID",
     "ETSY_SHOP_NAME",
+    "SHOPS_CONFIG",
     "NOTIFY_URLS",
     "NOTIFY_CONFIG",
     "POLL_INTERVAL",
@@ -61,7 +62,7 @@ def test_notify_urls_are_secret(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_shop_is_required() -> None:
-    with pytest.raises(ValidationError, match="ETSY_SHOP_ID or ETSY_SHOP_NAME"):
+    with pytest.raises(ValidationError, match="ETSY_SHOP_ID, ETSY_SHOP_NAME or SHOPS_CONFIG"):
         Settings(_env_file=None)
 
 
@@ -77,5 +78,34 @@ def test_reads_env_file(tmp_path: Path) -> None:
 
     settings = Settings()
 
-    assert settings.etsy_shop_id == 7
+    assert settings.etsy_shop_id == "7"
     assert settings.notify_config == Path("notify.yml")
+    assert [shop.shop_id for shop in settings.shops()] == [7]
+
+
+def test_shop_lists(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("ETSY_SHOP_NAME", " a , b,")
+    monkeypatch.setenv("ETSY_SHOP_ID", "")
+    settings = Settings(_env_file=None)
+    assert [shop.name for shop in settings.shops()] == ["a", "b"]
+
+    monkeypatch.delenv("ETSY_SHOP_NAME")
+    (tmp_path / "shops.yml").write_text("shops:\n  - id: 3\n")
+    monkeypatch.setenv("SHOPS_CONFIG", "shops.yml")
+    settings = Settings(_env_file=None)
+    assert [shop.shop_id for shop in settings.shops()] == [3]
+
+
+def test_shop_id_given_as_number() -> None:
+    settings = Settings.model_validate(
+        {"etsy_api_key": "k", "etsy_shared_secret": "s", "etsy_shop_id": 42}
+    )
+    assert settings.etsy_shop_id == "42"
+
+
+def test_heartbeat_max_age_allows_for_a_longer_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ETSY_SHOP_ID", "42")
+    settings = Settings(_env_file=None)
+    assert settings.heartbeat_max_age() == 660
+    assert settings.heartbeat_max_age(100) == 660
+    assert settings.heartbeat_max_age(1000) == 2060

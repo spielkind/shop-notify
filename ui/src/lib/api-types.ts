@@ -1,7 +1,7 @@
 // Generated from docs/schema/api.schema.json by 'npm run api-types' - don't edit
 
 /**
- * Responses of the read-only API, schema version 5
+ * Responses of the read-only API, schema version 6
  */
 export interface ShopNotifyAPI {
   [k: string]: unknown;

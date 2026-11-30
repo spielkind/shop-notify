@@ -13,7 +13,11 @@
     <div style="font-size:22px;font-weight:800;">{{ subject }}</div>
     <div style="height:4px;width:64px;background:#E76F51;border-radius:2px;margin-top:8px;"></div>
   </td></tr>
-{% for item in listings %}
+{% for shop, items in groups %}
+{% if groups | length > 1 %}
+  <tr><td style="padding:8px 0 12px 0;font-size:18px;font-weight:700;color:#264653;">{{ shop }}</td></tr>
+{% endif %}
+{% for item in items %}
   <tr><td style="padding:0 0 16px 0;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#FFFFFF;border-radius:12px;overflow:hidden;box-shadow:0 2px 8px rgba(122,59,46,0.12);">
 {% if item.image_url %}
@@ -43,6 +47,7 @@
       </td></tr>
     </table>
   </td></tr>
+{% endfor %}
 {% endfor %}
   <tr><td style="padding:8px 0 0 0;font-size:12px;color:#9C8A83;text-align:center;">
     Gesendet von Shop Notify

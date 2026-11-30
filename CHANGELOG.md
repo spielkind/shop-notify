@@ -8,6 +8,36 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 
 ## [Unreleased]
 
+2.0.0 (in progress) – watch multiple shops in one instance (#7). The API and the web UI
+are not adapted yet.
+
+### Added
+- Several shops in one instance: `ETSY_SHOP_NAME` and `ETSY_SHOP_ID` accept
+  comma-separated lists; `SHOPS_CONFIG` points to a `shops.yml` (see
+  `shops.example.yml`) with per-shop recipients (`notify`: Apprise tags) and filters that
+  apply in addition to the global ones (docs/multiple-shops.md)
+- Untagged targets receive all shops, tagged targets only the shops naming one of their
+  tags; digest groups work as before. Invalid shop settings and unknown tags stop the
+  start; unused tags are warned about
+- Notifications name the shop of each item; summaries of several shops are grouped by
+  shop ("5 new items in 2 shops")
+- The poll interval is lengthened automatically to keep the polls of all shops within
+  80 % of the daily request limit Etsy reports for the API key; the polls are spread over
+  the interval. The healthcheck allows for the longer interval
+- `shop-notify check-filters --shop NAME_OR_ID`; `history` shows the shop of each line
+  when there are several
+
+### Changed
+- Database schema 6 (backup `<DB_PATH>.bak-v5`; moving back to 1.x needs it): a `shops`
+  table, and `shop_id` in `listings` and `polls`. Existing data is assigned to the shop
+  the database belonged to
+- A database no longer refuses another shop: a newly configured shop is added, and its
+  first poll only records its items (as the first run of a new installation), so adding a
+  shop never floods the targets. Shops no longer configured keep their data
+- Missing, gone and sold-out tracking, image and state lookups, incomplete responses and
+  the poll log work per shop; a listing is never marked missing because another shop was
+  polled
+
 ## [1.10.0] - 2026-11-30
 
 ### Added

@@ -27,6 +27,7 @@ from shop_notify.notifications import (
 )
 from shop_notify.outbox import Outbox
 from shop_notify.scheduling import Schedule, clock, digest_groups
+from shop_notify.shops import Shop
 from tests.helpers import deliver, make_listing
 
 
@@ -440,6 +441,7 @@ def test_v4_pending_migration_waits_for_real_routes(
     assert isinstance(disabled, (ConsoleNotifier, MultiNotifier))
     assert not disabled.routes
     with ListingStore(path) as store:
+        store.register_shops([Shop(shop_id=1)])  # the existing listings belong to it
         assert (
             poller.run_once(
                 client([priced(30), priced(40, 2)]), store, disabled, 1, schedule=Schedule()

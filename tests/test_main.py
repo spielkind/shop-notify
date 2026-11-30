@@ -28,6 +28,7 @@ from shop_notify.notifications import (
     NotificationError,
 )
 from shop_notify.scheduling import Schedule
+from shop_notify.shops import Shop
 from shop_notify.systemd import SystemdNotifier
 from tests.helpers import deliver, make_listing, sync
 
@@ -82,6 +83,10 @@ class RecordingNotifier:
     @property
     def routes(self) -> dict[str, str]:
         return {"recording": ""}
+
+    @property
+    def tags(self) -> dict[str, frozenset[str]]:
+        return {"recording": frozenset()}
 
     def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
         self.notify(listings)
@@ -143,28 +148,76 @@ def test_build_notifier_invalid_config_exits(tmp_path: Path) -> None:
         cli.build_notifier(_settings(notify_config=tmp_path / "missing.yml"))
 
 
-def test_resolve_shop_id_prefers_configured_id() -> None:
+def test_resolve_shops_prefers_configured_id(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
     client = _client()
 
-    assert cli.resolve_shop_id(client, _settings(etsy_shop_id=7)) == 7
+    watched, routes = cli.resolve_shops(
+        client, _settings(etsy_shop_id=7), RecordingNotifier(), Filters()
+    )
+
+    assert [shop.shop_id for shop in watched] == [7]
+    assert routes == {"recording": None}
     client.find_shop_id.assert_not_called()
+    assert "Watching shop shop 7 (ID 7)" in caplog.text
 
 
-def test_resolve_shop_id_by_name() -> None:
+def test_resolve_shops_by_name() -> None:
     client = _client()
     client.find_shop_id.return_value = 99
 
     settings = _settings(etsy_shop_id=None, etsy_shop_name="someshop")
+    watched, _ = cli.resolve_shops(client, settings, RecordingNotifier(), Filters())
 
-    assert cli.resolve_shop_id(client, settings) == 99
+    assert [(shop.shop_id, shop.name) for shop in watched] == [(99, "someshop")]
 
 
-def test_resolve_shop_id_not_found_exits() -> None:
+def test_resolve_shops_not_found_exits() -> None:
     client = _client()
     client.find_shop_id.side_effect = EtsyError("not found")
 
     with pytest.raises(SystemExit, match="someshop"):
-        cli.resolve_shop_id(client, _settings(etsy_shop_id=None, etsy_shop_name="someshop"))
+        cli.resolve_shops(
+            client,
+            _settings(etsy_shop_id=None, etsy_shop_name="someshop"),
+            RecordingNotifier(),
+            Filters(),
+        )
+
+
+def test_resolve_shops_with_shops_config(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    config = tmp_path / "shops.yml"
+    config.write_text(
+        "shops:\n"
+        "  - name: other\n"
+        "    notify: [family]\n"
+        "    filters:\n"
+        "      exclude: [{keyword: gift card}]\n"
+        "  - id: 8\n"
+    )
+    client = _client()
+    client.find_shop_id.return_value = 99
+    notify = tmp_path / "notify.yml"
+    notify.write_text(
+        "urls:\n  - shoptest://a\n  - shoptest://b:\n      tag: family\n"
+        "  - shoptest://c:\n      tag: unused\n"
+    )
+    notifier = cli.build_notifier(_settings(notify_config=notify, notify_console=False))
+    watched, routes = cli.resolve_shops(client, _settings(shops_config=config), notifier, Filters())
+
+    assert [shop.label for shop in watched] == ["shop 42", "other", "shop 8"]
+    assert sorted(routes.values(), key=str) == [None, frozenset(), frozenset({99})]
+    assert "Watching shops: shop 42 (ID 42), other (ID 99), shop 8 (ID 8)" in caplog.text
+    assert "other: notify family; exclude keyword 'gift card'" in caplog.text
+    assert "Notification tag 'unused' is not used by any shop" in caplog.text
+
+    config.write_text("shops:\n  - name: other\n    notify: [nope]\n")
+    with pytest.raises(SystemExit, match="Invalid shop configuration: other: notify names"):
+        cli.resolve_shops(client, _settings(shops_config=config), notifier, Filters())
+    config.write_text("shops: 1\n")
+    with pytest.raises(SystemExit, match="Invalid shop configuration"):
+        cli.load_shops(_settings(shops_config=config))
 
 
 def test_run_once_notifies_only_new_items(caplog: pytest.LogCaptureFixture) -> None:
@@ -367,6 +420,8 @@ def test_run_passes_settings_to_each_poll(
         "notify_existing": True,
         "forget_after_hours": 2.5,
         "events": frozenset({"new"}),
+        "target_shops": {"console": None},
+        "shop_label": "shop 42",
     }
     assert isinstance(filters, Filters)
     assert filters.describe() == [r"exclude regex '^reserved\b'"]
@@ -1070,26 +1125,72 @@ def test_recurring_image_lookup_error_is_warned_once(caplog: pytest.LogCaptureFi
     store.close()
 
 
-def test_run_refuses_a_database_of_another_shop(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, restore_signals: None, restore_logging: None
+@pytest.mark.usefixtures("restore_signals", "restore_logging")
+def test_run_polls_every_shop_spread_over_the_interval(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    path = tmp_path / "test.db"
-    with ListingStore(path) as store:
-        store.check_shop(7)
     for key, value in {
         "ETSY_API_KEY": "key",
         "ETSY_SHARED_SECRET": "secret",
-        "ETSY_SHOP_ID": "42",
-        "DB_PATH": str(path),
+        "ETSY_SHOP_ID": "42,43",
+        "DB_PATH": str(tmp_path / "test.db"),
+        "LOG_FILE": str(tmp_path / "log"),
+        "POLL_INTERVAL": "100",
+        "HEARTBEAT_FILE": str(tmp_path / "hb"),
+    }.items():
+        monkeypatch.setenv(key, value)
+    messages: list[str] = []
+    monkeypatch.setattr(SystemdNotifier, "_send", lambda _self, msg: messages.append(msg))
+    polled: list[int] = []
+    waits: list[float] = []
+    rounds = iter([Quota(remaining=4900, limit=5000), Quota(remaining=100, limit=1000), None])
+
+    def fake_run_once(
+        client: EtsyClient, _store: object, _n: object, shop_id: int, **_: object
+    ) -> int:
+        polled.append(shop_id)
+        if shop_id == 43:
+            client.quota = next(rounds)
+        return 0
+
+    def fake_wait(_stop: object, seconds: float, _systemd: object) -> None:
+        waits.append(seconds)
+        if len(waits) == 5:
+            signal.raise_signal(signal.SIGTERM)
+
+    with (
+        patch.object(poller, "run_once", fake_run_once),
+        patch.object(cli, "wait_for_next_poll", fake_wait),
+    ):
+        cli.main([])
+
+    assert polled == [42, 43, 42, 43, 42]  # stopped before polling 43 again
+    # 2 shops * 2 requests fit 80% of 5000 a day every 100 s; with a limit of 1000 every
+    # 432 s, twice as long with little left
+    assert waits == [50, 50, 50, 50, 432]
+    log_text = (tmp_path / "log").read_text()
+    assert log_text.count("Polling 2 shop(s) every") == 2
+    assert "Polling 2 shop(s) every 864 s (POLL_INTERVAL 100 s)" in log_text
+    assert messages[0] == "READY=1\nSTATUS=Watching 2 shops"
+    assert "of shop 43: 0 new item(s)" in messages[2]
+    assert (tmp_path / "hb").read_text() == "864\n"
+    with ListingStore(tmp_path / "test.db") as store:
+        assert [(shop.shop_id, shop.active) for shop in store.shops()] == [(42, True), (43, True)]
+
+
+def test_run_exits_on_invalid_shop_configuration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, restore_logging: None
+) -> None:
+    for key, value in {
+        "ETSY_API_KEY": "key",
+        "ETSY_SHARED_SECRET": "secret",
+        "ETSY_SHOP_ID": "42,42",
+        "DB_PATH": str(tmp_path / "test.db"),
         "LOG_FILE": "",
     }.items():
         monkeypatch.setenv(key, value)
-    with (
-        patch.object(poller, "run_once") as run_once,
-        pytest.raises(SystemExit, match=r"belongs to shop ID 7.*use a new DB_PATH"),
-    ):
+    with pytest.raises(SystemExit, match="shop 42 is listed more than once"):
         cli.main([])
-    run_once.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1150,12 +1251,12 @@ def test_run_once_flag_fails_if_stopped_before_polling(
     }.items():
         monkeypatch.setenv(key, value)
 
-    def stopped(*_args: object) -> int:
+    def stopped(*_args: object) -> tuple[list[Shop], dict[str, None]]:
         os.kill(os.getpid(), signal.SIGTERM)
-        return 42
+        return [Shop(shop_id=42)], {}
 
     with (
-        patch.object(cli, "resolve_shop_id", stopped),
+        patch.object(cli, "resolve_shops", stopped),
         patch.object(poller, "run_once") as run_once,
         pytest.raises(SystemExit) as exit_info,
     ):

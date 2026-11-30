@@ -83,9 +83,10 @@ All settings are read from `.env` in the working directory or from environment v
 |---|---|---|
 | `ETSY_API_KEY` | *required* | Keystring of your Etsy app |
 | `ETSY_SHARED_SECRET` | *required* | Shared secret of your Etsy app |
-| `ETSY_SHOP_NAME` | – | Shop to watch, as in `etsy.com/shop/<name>`; the ID is looked up at startup |
-| `ETSY_SHOP_ID` | – | Numeric shop ID, alternative to `ETSY_SHOP_NAME` |
-| `POLL_INTERVAL` | `300` | Seconds between two polls (minimum 10), see [below](#choosing-the-poll-interval) |
+| `ETSY_SHOP_NAME` | – | Shop(s) to watch, as in `etsy.com/shop/<name>`, comma-separated; the IDs are looked up at startup |
+| `ETSY_SHOP_ID` | – | Numeric shop ID(s), comma-separated, alternative to `ETSY_SHOP_NAME` |
+| `SHOPS_CONFIG` | – | Path to a [`shops.yml`](https://github.com/spielkind/shop-notify/blob/main/shops.example.yml) with shops and their own recipients and filters, see [multiple shops](https://github.com/spielkind/shop-notify/blob/main/docs/multiple-shops.md) |
+| `POLL_INTERVAL` | `300` | Seconds between two polls of every shop (minimum 10), see [below](#choosing-the-poll-interval); longer if needed to stay within the Etsy quota |
 | `FORGET_AFTER_HOURS` | `24` | An item counts as gone once it has been missing from the shop this long; if it comes back later, it is notified as back in the shop. Shorter gaps – Etsy's listing index is occasionally incomplete – don't cause a notification |
 | `NOTIFY_EVENTS` | `new,back` | What to notify about: `new`, `back`, `restocked`, `price_drop`, `price_rise`, `sold_out`, `low_stock` – see [events](https://github.com/spielkind/shop-notify/blob/main/docs/events.md) |
 | `NOTIFY_PRICE_CHANGE_PERCENT` | `5` | Minimum price change for `price_drop`/`price_rise` |
@@ -127,7 +128,7 @@ A new Etsy app may make **5,000 requests per day**. Every poll needs one request
 | up to 200 | 2 | ≥ 70 s |
 | up to 500 | 5 | ≥ 3 min |
 
-The default of 5 minutes needs fewer than 300 requests per day for a typical shop. Shop Notify logs a warning when less than 20 % of the daily quota is left, and waits as long as Etsy asks when it answers `429 Too Many Requests`.
+The default of 5 minutes needs fewer than 300 requests per day for a typical shop. Shop Notify logs a warning when less than 20 % of the daily quota is left, and waits as long as Etsy asks when it answers `429 Too Many Requests`. With [several shops](https://github.com/spielkind/shop-notify/blob/main/docs/multiple-shops.md#requests-and-the-poll-interval), it lengthens the interval automatically so that the polls stay within 80 % of the daily limit Etsy reports for your API key.
 
 ### Notifications
 Notifications are sent with [Apprise](https://github.com/caronc/apprise) – e-mail, ntfy, Telegram, Signal and [100+ more](https://github.com/caronc/apprise/wiki). Copy [`notify.example.yml`](https://github.com/spielkind/shop-notify/blob/main/notify.example.yml) to `notify.yml`, adjust it and set `NOTIFY_CONFIG=notify.yml`:

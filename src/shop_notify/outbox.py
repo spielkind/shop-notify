@@ -2,7 +2,7 @@
 
 import sqlite3
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from decimal import Decimal
 
 from shop_notify.models import EVENTS, Listing, Money, Notice
@@ -45,11 +45,15 @@ class Outbox:
         routes: dict[str, str],
         schedule: Schedule,
         price_change_percent: Decimal = Decimal(5),
+        *,
+        target_shops: Mapping[str, frozenset[int] | None] | None = None,
     ) -> None:
         self.price_change_percent = price_change_percent
         self.db = db
         self.routes = routes
         self.schedule = schedule
+        # The shops each target receives; None (or a target not listed) = all shops
+        self.target_shops = dict(target_shops or {})
         # Without delivery routes (including a first-run-only console) the notices
         # stay in ``listings.pending``; they are queued once a route exists.
         if not routes:
@@ -62,10 +66,11 @@ class Outbox:
             # Removed/reassigned targets must not hold the queue open forever. A change
             # of credentials changes the hashed identity; it never exposes a URL in SQLite.
             removed: dict[int, float] = {}
-            for listing_id, target, group, queued in db.execute(
-                "SELECT listing_id, target, group_name, queued FROM notification_outbox"
+            for listing_id, target, group, queued, shop_id in db.execute(
+                """SELECT o.listing_id, o.target, o.group_name, o.queued, l.shop_id
+                   FROM notification_outbox o JOIN listings l USING (listing_id)"""
             ).fetchall():
-                if routes.get(target) != group:
+                if routes.get(target) != group or not self.receives(target, shop_id):
                     removed[listing_id] = min(queued, removed.get(listing_id, queued))
                     db.execute(
                         "DELETE FROM notification_outbox WHERE listing_id = ? AND target = ?",
@@ -94,6 +99,11 @@ class Outbox:
                     self.queue(listing_id, [Notice.model_validate_json(notice)])
             self.clear_finished()
             db.execute("INSERT OR IGNORE INTO delivery_metadata VALUES ('initialized')")
+
+    def receives(self, target: str, shop_id: int | None) -> bool:
+        """Whether ``target`` receives the notifications of the shop ``shop_id``."""
+        shops = self.target_shops.get(target)
+        return shops is None or shop_id in shops
 
     def _schedule_group(self, group: str, now: float) -> None:
         """Bring the group's digest slot in line with the current schedule."""
@@ -163,6 +173,9 @@ class Outbox:
         per_group: dict[str, list[Notice]] | None = None,
     ) -> None:
         candidates = list(candidates)
+        shop_id = self.db.execute(
+            "SELECT (SELECT shop_id FROM listings WHERE listing_id = ?)", (listing_id,)
+        ).fetchone()[0]
         for group in set(self.routes.values()):
             self._baselines(group, listing_id)
             notices = per_group[group] if per_group is not None else candidates
@@ -170,7 +183,7 @@ class Outbox:
                 continue
             notice = notices[0]
             for target, target_group in self.routes.items():
-                if group != target_group:
+                if group != target_group or not self.receives(target, shop_id):
                     continue
                 row = self.db.execute(
                     "SELECT notice, digest_slot, quiet_deferred FROM notification_outbox "
@@ -236,15 +249,17 @@ class Outbox:
                 self.db.execute("UPDATE notification_outbox SET quiet_deferred = 1")
             return {}
         batches: dict[str, list[Listing]] = {}
-        for target, data, notice in self.db.execute(
-            """SELECT o.target, l.result, o.notice
+        for target, data, notice, shop_id, shop_name in self.db.execute(
+            """SELECT o.target, l.result, o.notice, l.shop_id, s.name
                FROM notification_outbox o JOIN listings l USING(listing_id)
+               LEFT JOIN shops s ON s.shop_id = l.shop_id
                WHERE o.digest_slot IS NULL OR o.digest_slot <= ?
                ORDER BY o.queued, o.listing_id""",
             (now,),
         ).fetchall():
             item = Listing.model_validate_json(data)
             item.event = Notice.model_validate_json(notice)
+            item.shop_id, item.shop_name = shop_id, shop_name
             if self._obsolete_price(item, self.price_change_percent):
                 with self.db:
                     self.db.execute(

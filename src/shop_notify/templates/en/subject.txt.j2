@@ -3,5 +3,5 @@
 {% if initial %}
 First run: {{ count }} item{{ "s" if count != 1 }} currently in {{ shop_name or "the shop" }} (recorded, not notified)
 {% else %}
-{{ listings | summary }} in {{ shop_name or "the shop" }}
+{{ listings | summary }} in {% if shop_count > 1 %}{{ shop_count }} shops{% else %}{{ shop_name or "the shop" }}{% endif %}
 {% endif %}

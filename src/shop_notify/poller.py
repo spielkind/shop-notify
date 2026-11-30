@@ -1,11 +1,12 @@
-"""One poll of the shop: fetch the listings, record the changes, send the notifications."""
+"""One poll of a shop: fetch the listings, record the changes, send the notifications."""
 
 import logging
+import math
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from shop_notify.db import ListingStore, SyncResult
-from shop_notify.etsy import EtsyClient, EtsyError
+from shop_notify.etsy import PAGE_SIZE, EtsyClient, EtsyError, Quota
 from shop_notify.filters import Filters
 from shop_notify.filters import split as split_listings
 from shop_notify.models import Listing
@@ -19,13 +20,13 @@ log = logging.getLogger("shop_notify")
 IMAGES_PER_POLL = 100
 
 
-def refresh_images(client: EtsyClient, store: ListingStore) -> None:
+def refresh_images(client: EtsyClient, store: ListingStore, shop_id: int | None = None) -> None:
     """Look up the main image of new and changed listings in the shop.
 
     Up to ``IMAGES_PER_POLL`` per poll, so that a shop seen for the first time is filled
     in over a few polls. A failure doesn't stop the poll; it is retried next time.
     """
-    listing_ids = store.listings_needing_images(IMAGES_PER_POLL)
+    listing_ids = store.listings_needing_images(IMAGES_PER_POLL, shop_id)
     if not listing_ids:
         return
     try:
@@ -47,6 +48,34 @@ def add_images(store: ListingStore, listings: Sequence[Listing]) -> list[Listing
 
 
 QUOTA_WARNING_THRESHOLD = 0.2
+# Before Etsy reported the quota of the API key; it differs per key
+DEFAULT_DAILY_LIMIT = 5000
+# Share of the daily quota the polls may use, leaving room for retries and other tools
+QUOTA_SHARE = 0.8
+# Requests per poll besides the listing pages: image and state lookups
+EXTRA_REQUESTS_PER_POLL = 1
+
+
+def requests_per_round(store: ListingStore, shop_ids: Sequence[int]) -> int:
+    """Estimated Etsy requests to poll every shop once, from their last listing counts."""
+    counts = store.last_listing_counts()
+    return sum(
+        max(1, math.ceil(counts.get(shop_id, 0) / PAGE_SIZE)) + EXTRA_REQUESTS_PER_POLL
+        for shop_id in shop_ids
+    )
+
+
+def effective_interval(poll_interval: float, requests: int, quota: Quota | None) -> float:
+    """Seconds per round of polls, so that the rounds stay within the daily Etsy quota.
+
+    At least ``poll_interval``; longer if the requests of a day would exceed
+    ``QUOTA_SHARE`` of the limit, and twice as long while the quota left is low.
+    """
+    limit = quota.limit if quota and quota.limit else DEFAULT_DAILY_LIMIT
+    interval = max(poll_interval, requests * 86400 / (limit * QUOTA_SHARE))
+    if quota is not None and quota.fraction_left < QUOTA_WARNING_THRESHOLD:
+        interval *= 2
+    return interval
 
 
 def check_quota(client: EtsyClient) -> None:
@@ -67,7 +96,9 @@ def check_quota(client: EtsyClient) -> None:
 INCOMPLETE_WARNING_AFTER = 3600
 
 
-def listings_complete(client: EtsyClient, store: ListingStore, forget_after: float) -> bool:
+def listings_complete(
+    client: EtsyClient, store: ListingStore, forget_after: float, shop_id: int | None = None
+) -> bool:
     """Whether to track missing listings, given how complete Etsy's response was.
 
     Etsy's count of active listings is sometimes ahead of the listings it returns. Such
@@ -76,7 +107,7 @@ def listings_complete(client: EtsyClient, store: ListingStore, forget_after: flo
     """
     if client.listings_complete:
         return True
-    since = store.incomplete_since()
+    since = store.incomplete_since(shop_id)
     duration = 0.0 if since is None else time.time() - since.timestamp()
     counts = (client.listings_received, client.listings_reported)
     if duration > forget_after:
@@ -130,14 +161,16 @@ def describe_notice(item: Listing) -> str:
     return ", ".join([line, *extra])
 
 
-def look_up_states(client: EtsyClient, store: ListingStore, result: SyncResult) -> None:
+def look_up_states(
+    client: EtsyClient, store: ListingStore, result: SyncResult, shop_id: int | None = None
+) -> None:
     """Ask Etsy why listings went missing: sold out, deactivated, expired or removed.
 
     Covers listings missing for the first time this poll and those whose state hasn't
     been looked up yet (e.g. because an earlier lookup failed), so a transient Etsy
     error doesn't leave a listing in an unknown state forever.
     """
-    pending = sorted({*result.newly_missing, *store.missing_without_state()})
+    pending = sorted({*result.newly_missing, *store.missing_without_state(shop_id)})
     if not pending:
         return
     try:
@@ -158,13 +191,18 @@ def look_up_states(client: EtsyClient, store: ListingStore, result: SyncResult) 
 
 
 def select_to_notify(
-    store: ListingStore, result: SyncResult, order: Sequence[Listing], filters: Filters | None
+    store: ListingStore,
+    result: SyncResult,
+    order: Sequence[Listing],
+    filters: Filters | None,
+    shop_id: int | None = None,
 ) -> list[Listing]:
-    """The queued listings that pass the filters; the others are recorded as filtered."""
+    """The queued listings (of the shop) that pass its filters; the others are recorded
+    as filtered."""
     filters = filters or Filters()
     for item in store.drop_disabled():
         log.info("Not notified, event disabled: %s (%s)", item.title, item.url)
-    pending, filtered = split_listings(filters, store.pending(order))
+    pending, filtered = split_listings(filters, store.pending(order, shop_id))
     store.mark_as_filtered(filtered)
     result.filtered = len(filtered)
     for item, reason in filtered:
@@ -185,38 +223,43 @@ def run_once(
     forget_after_hours: float = 24,
     filters: Filters | None = None,
     schedule: Schedule | None = None,
+    target_shops: Mapping[str, frozenset[int] | None] | None = None,
+    shop_label: str | None = None,
 ) -> int:
-    """Poll once and send the queued notifications.
+    """Poll the shop ``shop_id`` once and send the queued notifications.
 
     Returns the number of notified items. Which events are notified is set in the
-    ``store`` (``EventSettings``). On the first run (empty database) the existing items
-    are only recorded unless ``notify_existing`` is set; notifiers still receive them
-    flagged as ``initial``. Items that don't pass the ``filters`` are recorded as
-    filtered; new ones are checked again in every poll while they are in the shop, so
-    they are notified once they pass (e.g. after a title change). Every poll is
-    recorded, including failed ones.
+    ``store`` (``EventSettings``). On the shop's first run (none of its listings known)
+    the existing items are only recorded unless ``notify_existing`` is set; notifiers
+    still receive them flagged as ``initial``. Items that don't pass the ``filters`` (of
+    this shop) are recorded as filtered; new ones are checked again in every poll while
+    they are in the shop, so they are notified once they pass (e.g. after a title
+    change). Every poll is recorded, including failed ones. ``target_shops`` limits the
+    shops a delivery target receives (see ``Outbox``).
     """
-    store.configure_delivery(notifier.routes, schedule or Schedule())
+    store.configure_delivery(notifier.routes, schedule or Schedule(), target_shops)
+    label = shop_label or f"shop {shop_id}"
     try:
         listings = list(client.active_listings(shop_id))
     except EtsyError as e:
-        store.record_poll(error=str(e))
+        store.record_poll(error=str(e), shop_id=shop_id)
         raise
-    log.debug("Fetched %d active listings from shop %s", len(listings), shop_id)
+    log.debug("Fetched %d active listings from %s", len(listings), label)
     check_quota(client)
 
     forget_after = forget_after_hours * 3600
-    first_run = store.is_empty()
+    first_run = store.is_empty(shop_id)
     result = store.sync(
         listings,
-        complete=listings_complete(client, store, forget_after),
+        shop_id=shop_id,
+        complete=listings_complete(client, store, forget_after, shop_id),
         forget_after=forget_after,
     )
-    look_up_states(client, store, result)
-    refresh_images(client, store)
+    look_up_states(client, store, result, shop_id)
+    refresh_images(client, store, shop_id)
     for item in result.gone:
-        log.info("No longer in the shop: %s (%s)", item.title, item.url)
-    pending = select_to_notify(store, result, listings, filters)
+        log.info("No longer in the shop: %s (%s), %s", item.title, item.url, label)
+    pending = select_to_notify(store, result, listings, filters, shop_id)
 
     error = None
     try:
@@ -225,9 +268,10 @@ def run_once(
                 notifier.notify(pending, initial=True)
             store.record_initial(pending)
             log.info(
-                "First run: %d existing item(s) recorded, "
+                "First run: %d existing item(s) recorded for %s, "
                 "notifications start with the next new item",
                 len(pending),
+                label,
             )
             return 0
         return deliver_outbox(store, notifier, pending)
@@ -241,6 +285,7 @@ def run_once(
             complete=client.listings_complete,
             result=result,
             error=error,
+            shop_id=shop_id,
         )
 
 

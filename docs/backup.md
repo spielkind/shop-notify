@@ -46,10 +46,14 @@ docker compose up -d
 As a systemd service: `sudo systemctl stop shop-notify`, copy the file to
 `/var/lib/shop-notify/shop-notify.db` (owned by the service user), then start it again.
 
-A database belongs to one shop: Shop Notify refuses to start if `ETSY_SHOP_ID` or
-`ETSY_SHOP_NAME` resolve to another shop than the one it was created for (a renamed shop
-keeps its ID and is fine). Use a new `DB_PATH` for another shop, or delete the database to
-start over.
+Since 2.0 a database can hold [several shops](multiple-shops.md): a shop that is
+configured for the first time is just another shop, whose first poll only records its
+items. Shops that are no longer configured keep their data.
+
+**Moving back to 1.x:** 2.0 upgrades the database to schema 6 and keeps a copy of the
+previous one as `<DB_PATH>.bak-v5`. Version 1.x refuses the upgraded database; restore
+the `.bak-v5` copy (changes since the upgrade are lost) as described above. Version 1.x
+watches a single shop again.
 
 ## Things to know
 

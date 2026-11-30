@@ -1,19 +1,23 @@
 """SQLite storage of listings, their history and the polls.
 
-Schema version 5 (see ``docs/architecture.md`` for a diagram):
+Schema version 6 (see ``docs/architecture.md`` for a diagram):
 
-- ``listings``: one row per listing ever seen, with its latest state; rows are kept
+- ``shops``: the shops watched now (``active``) or before, with a JSON summary of their
+  settings (notification tags and filters, never URLs or credentials).
+- ``listings``: one row per listing ever seen, with its latest state and its shop
+  (``shop_id``; Etsy listing IDs are unique across shops); rows are kept
   when a listing leaves the shop (``gone_since``). ``pending`` holds the most important
   notice waiting for a listing: the filter stage before it is delivered, and what the
   API reports as pending; ``image_url`` and
   ``thumbnail_url`` its main image, looked up again when the listing changes.
 - ``listing_events``: append-only history per listing.
-- ``polls``: one row per poll, kept for ``poll_history_days``.
+- ``polls``: one row per poll of a shop, kept for ``poll_history_days``.
 - ``notification_outbox``: the delivery queue, one row per listing and target;
   ``recipient_prices`` holds each group's baseline and
   ``delivery_groups`` its next digest slot, ``delivery_schedule`` the schedule it was
   computed from.
-- ``store_metadata``: key/value settings of the database, e.g. the ``shop_id`` it belongs to.
+- ``store_metadata``: key/value settings of the database; up to schema 5 the ``shop_id``
+  it belonged to, which the upgrade to schema 6 assigns to the existing rows.
 
 ``delivery_schedule`` and ``store_metadata`` were added in 1.9.1 without a version bump;
 they are created on start.
@@ -23,7 +27,7 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -36,10 +40,11 @@ from shop_notify.models import DEFAULT_EVENTS, EVENTS, Listing, ListingImage, Mo
 from shop_notify.outbox import SCHEMA as OUTBOX_SCHEMA
 from shop_notify.outbox import Outbox
 from shop_notify.scheduling import Schedule
+from shop_notify.shops import Shop
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA = (
     """
@@ -57,7 +62,16 @@ CREATE TABLE IF NOT EXISTS listings (
     result         TEXT NOT NULL,
     image_url      TEXT,
     thumbnail_url  TEXT,
-    image_checked  INTEGER
+    image_checked  INTEGER,
+    shop_id        INTEGER
+);
+CREATE INDEX IF NOT EXISTS listings_shop ON listings (shop_id);
+CREATE TABLE IF NOT EXISTS shops (
+    shop_id   INTEGER PRIMARY KEY,
+    name      TEXT,
+    active    INTEGER NOT NULL,
+    config    TEXT,
+    last_poll INTEGER
 );
 CREATE TABLE IF NOT EXISTS listing_events (
     id         INTEGER PRIMARY KEY,
@@ -81,7 +95,8 @@ CREATE TABLE IF NOT EXISTS polls (
     filtered  INTEGER NOT NULL DEFAULT 0,
     restocked INTEGER NOT NULL DEFAULT 0,
     sold_out  INTEGER NOT NULL DEFAULT 0,
-    error     TEXT
+    error     TEXT,
+    shop_id   INTEGER
 );
 CREATE INDEX IF NOT EXISTS polls_time ON polls (time);
 CREATE TABLE IF NOT EXISTS store_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -136,12 +151,24 @@ class SyncResult:
     filtered: int = 0
 
 
-class ShopMismatchError(Exception):
-    """The database was created for another shop."""
-
-
 class DatabaseUnavailableError(Exception):
     """The database can't be read: it doesn't exist yet or has another schema version."""
+
+
+@dataclass(frozen=True)
+class ShopRow:
+    """A shop as recorded in the database."""
+
+    shop_id: int
+    name: str | None
+    active: bool
+    config: dict[str, Any]
+    """Summary of its settings: ``notify`` tags and ``filters``."""
+    last_poll: datetime | None
+
+    @property
+    def label(self) -> str:
+        return self.name or f"shop {self.shop_id}"
 
 
 @dataclass(frozen=True)
@@ -417,6 +444,13 @@ class ListingStore:
                 'UPDATE listings SET pending = \'{"kind": "new"}\' WHERE notified_date IS NULL'
             )
             self._db.execute("DROP TABLE listings_v0")
+        # 6: the shop the database belonged to up to schema 5 (recorded since 1.9.1)
+        for table in ("listings", "polls"):
+            self._db.execute(
+                f"""UPDATE {table} SET shop_id = (
+                    SELECT CAST(value AS INTEGER) FROM store_metadata WHERE key = 'shop_id')
+                """  # only the constant table names are interpolated
+            )
         self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _upgrade(self, version: int) -> None:
@@ -428,6 +462,12 @@ class ListingStore:
         if version < 4:
             for column in ("image_url TEXT", "thumbnail_url TEXT", "image_checked INTEGER"):
                 alter(f"ALTER TABLE listings ADD COLUMN {column}")
+        # 6: several shops (the upgrade is the last one, version is below 6)
+        for table in ("listings", "polls"):
+            # only the constant table names are interpolated
+            columns = {row[1] for row in alter(f"PRAGMA table_info({table})")}
+            if "shop_id" not in columns:
+                alter(f"ALTER TABLE {table} ADD COLUMN shop_id INTEGER")
 
     def _upgrade_to_3(self, version: int) -> None:
         alter = self._db.execute
@@ -456,12 +496,21 @@ class ListingStore:
 
     # -- polling --------------------------------------------------------------
 
-    def configure_delivery(self, routes: dict[str, str], schedule: Schedule) -> Outbox:
-        """Set the delivery targets and schedule, once per store."""
+    def configure_delivery(
+        self,
+        routes: dict[str, str],
+        schedule: Schedule,
+        target_shops: Mapping[str, frozenset[int] | None] | None = None,
+    ) -> Outbox:
+        """Set the delivery targets, the shops they receive and the schedule, once per store."""
         if not self._outbox_configured:
             self._outbox_configured = True
             self.outbox = Outbox(
-                self._db, routes, schedule, self.events_settings.price_change_percent
+                self._db,
+                routes,
+                schedule,
+                self.events_settings.price_change_percent,
+                target_shops=target_shops,
             )
         return self.outbox
 
@@ -472,19 +521,30 @@ class ListingStore:
                 if stored is not None and stored.filtered and stored.pending is None:
                     self._queue(item.listing_id, None, [Notice(kind="new")])
 
-    def is_empty(self) -> bool:
-        return self._db.execute("SELECT 1 FROM listings LIMIT 1").fetchone() is None
+    def is_empty(self, shop_id: int | None = None) -> bool:
+        """Whether no listing (of the shop ``shop_id``, if given) is known yet."""
+        scope, params = _scope(shop_id)
+        query = f"SELECT 1 FROM listings WHERE {scope} LIMIT 1"  # constant condition
+        return self._db.execute(query, params).fetchone() is None
 
     def sync(
-        self, listings: Iterable[Listing], *, complete: bool = True, forget_after: float = 86400
+        self,
+        listings: Iterable[Listing],
+        *,
+        shop_id: int | None = None,
+        complete: bool = True,
+        forget_after: float = 86400,
     ) -> SyncResult:
-        """Store the current listings, record what changed and queue notifications.
+        """Store the current listings of a shop, record what changed and queue notifications.
 
         Listings missing from a ``complete`` result are marked as missing; once they have
         not been seen for more than ``forget_after`` seconds, they count as gone and are
         notified as back if they come back. A listing known to be sold out is notified as
         restocked as soon as it is back. An incomplete result never marks anything as
         missing or gone. The notifications are read with ``pending``.
+
+        With ``shop_id``, only listings of that shop are marked as missing (those of other
+        shops are left alone), and the listings are recorded as the shop's.
         """
         now = int(time.time())
         # Listings can shift between pages while paginating; keep the first occurrence
@@ -496,7 +556,7 @@ class ListingStore:
             for row in self._db.execute(
                 """
                 SELECT listing_id, last_seen, missing_since, gone_since, sold_out_since,
-                       notified_price, pending, result, notified_date
+                       notified_price, pending, result, notified_date, shop_id
                 FROM listings
                 """
             )
@@ -505,18 +565,31 @@ class ListingStore:
             for item in listings:
                 row = rows.get(item.listing_id)
                 if row is None:
-                    self._insert(item, now)
+                    self._insert(item, now, shop_id)
                     result.new += 1
                 else:
+                    if shop_id is not None and row[9] != shop_id:
+                        if row[9] is not None:
+                            log.info(
+                                "Listing %d moved from shop %d to shop %d",
+                                item.listing_id,
+                                row[9],
+                                shop_id,
+                            )
+                        self._db.execute(
+                            "UPDATE listings SET shop_id = ? WHERE listing_id = ?",
+                            (shop_id, item.listing_id),
+                        )
                     kind = self._update(item, row, now)
                     if kind == "back":
                         result.back += 1
                     elif kind == "restocked":
                         result.restocked += 1
             if complete:
-                self._mark_missing(listings, now, forget_after, result)
+                self._mark_missing(listings, now, forget_after, result, shop_id)
 
         position = {item.listing_id: index for index, item in enumerate(listings)}
+        present = {item.listing_id for item in listings}
         result.refilter = [
             Listing.model_validate_json(row[0])
             for row in self._db.execute(
@@ -528,18 +601,30 @@ class ListingStore:
                 (now,),
             )
         ]
+        # Another shop may have been polled in the same second
+        result.refilter = [item for item in result.refilter if item.listing_id in present]
         result.refilter.sort(key=lambda item: position[item.listing_id])
         return result
 
-    def pending(self, order: Sequence[Listing] = ()) -> list[Listing]:
-        """The listings with a queued notification, in the given order, others last."""
+    def pending(self, order: Sequence[Listing] = (), shop_id: int | None = None) -> list[Listing]:
+        """The listings with a queued notification, in the given order, others last.
+
+        With ``shop_id`` only those of that shop.
+        """
         position = {item.listing_id: index for index, item in enumerate(order)}
+        scope, params = _scope(shop_id, "l.shop_id")
         items = []
-        for data, pending in self._db.execute(
-            "SELECT result, pending FROM listings WHERE pending IS NOT NULL ORDER BY listing_id"
+        for data, pending, listing_shop, name in self._db.execute(
+            f"""
+            SELECT l.result, l.pending, l.shop_id, s.name
+            FROM listings l LEFT JOIN shops s USING (shop_id)
+            WHERE l.pending IS NOT NULL AND {scope} ORDER BY l.listing_id
+            """,  # only the constant condition is interpolated
+            params,
         ):
             item = Listing.model_validate_json(data)
             item.event = Notice.model_validate_json(pending)
+            item.shop_id, item.shop_name = listing_shop, name
             items.append(item)
         return sorted(items, key=lambda item: position.get(item.listing_id, len(position)))
 
@@ -586,10 +671,11 @@ class ListingStore:
         low = self.events_settings.low_stock
         return item.quantity if item.quantity is not None and item.quantity <= low else None
 
-    def _insert(self, item: Listing, now: int) -> None:
+    def _insert(self, item: Listing, now: int, shop_id: int | None) -> None:
         self._db.execute(
-            "INSERT INTO listings (listing_id, first_seen, last_seen, result) VALUES (?, ?, ?, ?)",
-            (item.listing_id, now, now, item.model_dump_json()),
+            "INSERT INTO listings (listing_id, first_seen, last_seen, result, shop_id) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (item.listing_id, now, now, item.model_dump_json(), shop_id),
         )
         etsy = {
             "price": str(item.price) if item.price else None,
@@ -682,11 +768,18 @@ class ListingStore:
         return []
 
     def _mark_missing(
-        self, listings: Sequence[Listing], now: int, forget_after: float, result: SyncResult
+        self,
+        listings: Sequence[Listing],
+        now: int,
+        forget_after: float,
+        result: SyncResult,
+        shop_id: int | None,
     ) -> None:
         present = [item.listing_id for item in listings]
         placeholders = ",".join("?" * len(present))
+        scope, shop = _scope(shop_id)
         absent = f"listing_id NOT IN ({placeholders})" if present else "1"
+        absent += f" AND {scope}"
         # Never-notified listings are tracked too, so that stale new notices are discarded
         result.newly_missing = [
             row[0]
@@ -695,8 +788,8 @@ class ListingStore:
                 UPDATE listings SET missing_since = ?
                 WHERE {absent} AND missing_since IS NULL AND gone_since IS NULL
                 RETURNING listing_id
-                """,  # only placeholders are interpolated
-                (now, *present),
+                """,  # only placeholders and constant conditions are interpolated
+                (now, *present, *shop),
             ).fetchall()
         ]
         result.missing = len(result.newly_missing)
@@ -704,18 +797,19 @@ class ListingStore:
         result.gone = [
             Listing.model_validate_json(row[0])
             for row in self._db.execute(
-                """
+                f"""
                 UPDATE listings SET gone_since = ?
                 WHERE missing_since IS NOT NULL AND gone_since IS NULL AND last_seen < ?
+                    AND {scope}
                 RETURNING result
-                """,
-                (now, cutoff),
+                """,  # only the constant condition is interpolated
+                (now, cutoff, *shop),
             ).fetchall()
         ]
         for item in result.gone:
             self._event(item.listing_id, now, "gone")
 
-    def missing_without_state(self) -> list[int]:
+    def missing_without_state(self, shop_id: int | None = None) -> list[int]:
         """Missing listings whose Etsy state hasn't been looked up yet.
 
         Covers listings whose state lookup failed before, so that it is retried on a
@@ -724,13 +818,14 @@ class ListingStore:
         missing again after an earlier state is still looked up afresh.
         """
         placeholders = ",".join("?" * len(_MISSING_STATES))
+        scope, shop = _scope(shop_id)
         return [
             row[0]
             for row in self._db.execute(
                 f"""
                 SELECT listing_id FROM listings
                 WHERE missing_since IS NOT NULL AND gone_since IS NULL
-                    AND sold_out_since IS NULL
+                    AND sold_out_since IS NULL AND {scope}
                     AND NOT EXISTS (
                         SELECT 1 FROM listing_events e
                         WHERE e.listing_id = listings.listing_id
@@ -738,8 +833,8 @@ class ListingStore:
                             AND e.time >= listings.missing_since
                     )
                 ORDER BY listing_id
-                """,  # only placeholders are interpolated
-                _MISSING_STATES,
+                """,  # only placeholders and constant conditions are interpolated
+                (*shop, *_MISSING_STATES),
             )
         ]
 
@@ -829,21 +924,87 @@ class ListingStore:
                         gone[listing_id] = result
         return [Listing.model_validate_json(result) for result in gone.values()]
 
-    def check_shop(self, shop_id: int) -> None:
-        """Remember the shop of the database; another shop needs another database."""
+    def register_shops(self, shops: Sequence[Shop]) -> None:
+        """Record the configured shops as active, all others as inactive (their data is kept).
+
+        Listings and polls recorded without a shop (before schema 6, if the shop wasn't
+        known) belong to the only configured shop; with several shops, a listing is
+        assigned once it is seen in one.
+        """
         with self._db:
+            self._db.execute("UPDATE shops SET active = 0")
+            for shop in shops:
+                self._db.execute(
+                    """
+                    INSERT INTO shops (shop_id, name, active, config) VALUES (?, ?, 1, ?)
+                    ON CONFLICT (shop_id) DO UPDATE SET
+                        name = COALESCE(excluded.name, name), active = 1, config = excluded.config
+                    """,
+                    (shop.shop_id, shop.name, shop.summary()),
+                )
+            if len(shops) == 1:
+                for table in ("listings", "polls"):
+                    self._db.execute(
+                        f"UPDATE {table} SET shop_id = ? WHERE shop_id IS NULL",  # constant
+                        (shops[0].shop_id,),
+                    )
+        unassigned = self._db.execute(
+            "SELECT COUNT(*) FROM listings WHERE shop_id IS NULL"
+        ).fetchone()[0]
+        if unassigned:
+            log.warning(
+                "%d listing(s) of an earlier version don't belong to a shop yet - they are "
+                "assigned once seen in one of the shops",
+                unassigned,
+            )
+
+    def shops(self) -> list[ShopRow]:
+        """All shops ever watched, the active ones first."""
+        return [
+            ShopRow(
+                shop_id=row[0],
+                name=row[1],
+                active=bool(row[2]),
+                config=json.loads(row[3]) if row[3] else {},
+                last_poll=_optional_ts(row[4]),
+            )
+            for row in self._db.execute(
+                "SELECT shop_id, name, active, config, last_poll FROM shops "
+                "ORDER BY active DESC, shop_id"
+            )
+        ]
+
+    def listing_shops(self, listing_ids: Collection[int]) -> dict[int, int]:
+        """The shop of each of these listings that has one."""
+        placeholders = ",".join("?" * len(listing_ids))
+        return dict(
             self._db.execute(
-                "INSERT OR IGNORE INTO store_metadata VALUES ('shop_id', ?)", (str(shop_id),)
-            )
-            stored = self._db.execute(
-                "SELECT value FROM store_metadata WHERE key = 'shop_id'"
-            ).fetchone()[0]
-        if stored != str(shop_id):
-            raise ShopMismatchError(
-                f"The database belongs to shop ID {stored}, not to the configured shop ID "
-                f"{shop_id} - use a new DB_PATH for another shop (or delete the database "
-                "to start over)"
-            )
+                f"SELECT listing_id, shop_id FROM listings WHERE listing_id IN ({placeholders}) "
+                "AND shop_id IS NOT NULL",  # only placeholders are interpolated
+                tuple(listing_ids),
+            ).fetchall()
+        )
+
+    def poll_shops(self, since: float = 0) -> dict[int, int]:
+        """The shop of each poll since ``since`` that has one, by poll ID."""
+        return dict(
+            self._db.execute(
+                "SELECT id, shop_id FROM polls WHERE time >= ? AND shop_id IS NOT NULL", (since,)
+            ).fetchall()
+        )
+
+    def last_listing_counts(self) -> dict[int, int]:
+        """Per shop, the active listings Etsy reported in its last successful poll."""
+        return dict(
+            self._db.execute(
+                """
+                SELECT shop_id, reported FROM polls p
+                WHERE shop_id IS NOT NULL AND reported IS NOT NULL AND id = (
+                    SELECT MAX(id) FROM polls q
+                    WHERE q.shop_id = p.shop_id AND q.reported IS NOT NULL)
+                """
+            ).fetchall()
+        )
 
     def mark_as_filtered(self, listings: Iterable[tuple[Listing, str]]) -> None:
         """Mark pending listings as filtered out, so they are not notified.
@@ -874,16 +1035,17 @@ class ListingStore:
         complete: bool | None = None,
         result: SyncResult | None = None,
         error: str | None = None,
+        shop_id: int | None = None,
     ) -> None:
-        """Record a poll and delete polls older than the configured retention."""
+        """Record a poll (of ``shop_id``) and delete polls older than the retention."""
         now = int(time.time())
         result = result or SyncResult()
         with self._db:
             self._db.execute(
                 """
                 INSERT INTO polls (time, reported, received, complete, new, back, missing,
-                                   gone, filtered, restocked, sold_out, error)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   gone, filtered, restocked, sold_out, error, shop_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now,
@@ -898,18 +1060,24 @@ class ListingStore:
                     result.restocked,
                     result.sold_out,
                     error,
+                    shop_id,
                 ),
             )
+            if shop_id is not None:
+                self._db.execute("UPDATE shops SET last_poll = ? WHERE shop_id = ?", (now, shop_id))
             self._db.execute("DELETE FROM polls WHERE time < ?", (now - self._poll_history,))
 
-    def incomplete_since(self) -> datetime | None:
+    def incomplete_since(self, shop_id: int | None = None) -> datetime | None:
         """Start of the current series of incomplete polls, if the last one was incomplete."""
+        scope, shop = _scope(shop_id)
         row = self._db.execute(
-            """
+            f"""
             SELECT MIN(time) FROM polls
-            WHERE complete = 0
-                AND time > COALESCE((SELECT MAX(time) FROM polls WHERE complete = 1), 0)
-            """
+            WHERE complete = 0 AND {scope}
+                AND time > COALESCE((SELECT MAX(time) FROM polls WHERE complete = 1
+                                     AND {scope}), 0)
+            """,  # only the constant condition is interpolated
+            (*shop, *shop),
         ).fetchone()
         return _ts(row[0]) if row[0] is not None else None
 
@@ -1028,19 +1196,20 @@ class ListingStore:
 
     # -- images ---------------------------------------------------------------
 
-    def listings_needing_images(self, limit: int) -> list[int]:
+    def listings_needing_images(self, limit: int, shop_id: int | None = None) -> list[int]:
         """Listings in the shop whose image wasn't looked up since they last changed."""
+        scope, shop = _scope(shop_id)
         return [
             row[0]
             for row in self._db.execute(
                 f"""
                 SELECT listing_id FROM listings
-                WHERE {STATUSES["listed"]}
+                WHERE {STATUSES["listed"]} AND {scope}
                     AND (image_checked IS NULL
                         OR image_checked != json_extract(result, '$.last_modified_timestamp'))
                 ORDER BY first_seen DESC, listing_id DESC LIMIT ?
-                """,  # only the constant condition is interpolated
-                (limit,),
+                """,  # only the constant conditions are interpolated
+                (*shop, limit),
             )
         ]
 
@@ -1077,14 +1246,15 @@ class ListingStore:
             ).fetchall()
         )
 
-    def seen_since(self, since: float) -> list[Listing]:
-        """The latest state of the listings seen in the shop since ``since``, newest first."""
+    def seen_since(self, since: float, shop_id: int | None = None) -> list[Listing]:
+        """The latest state of the listings seen (in the shop) since ``since``, newest first."""
+        scope, shop = _scope(shop_id)
         return [
             Listing.model_validate_json(row[0])
             for row in self._db.execute(
-                "SELECT result FROM listings WHERE last_seen >= ? "
-                "ORDER BY first_seen DESC, listing_id DESC",
-                (since,),
+                f"SELECT result FROM listings WHERE last_seen >= ? AND {scope} "
+                "ORDER BY first_seen DESC, listing_id DESC",  # constant condition
+                (since, *shop),
             )
         ]
 
@@ -1134,6 +1304,11 @@ class ListingStore:
             )
             for row in self._db.execute(query, params)
         ]
+
+
+def _scope(shop_id: int | None, column: str = "shop_id") -> tuple[str, tuple[int, ...]]:
+    """SQL condition (with its parameters) for the rows of a shop; all rows without one."""
+    return ("1", ()) if shop_id is None else (f"{column} = ?", (shop_id,))
 
 
 def _escape_like(text: str) -> str:

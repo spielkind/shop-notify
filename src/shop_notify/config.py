@@ -9,6 +9,8 @@ from shop_notify.db import EventSettings
 from shop_notify.filters import Filters
 from shop_notify.models import EVENTS
 from shop_notify.scheduling import Schedule, digest_groups
+from shop_notify.shops import ShopConfig
+from shop_notify.shops import configured as configured_shops
 
 
 class NotifySettings(BaseSettings):
@@ -16,7 +18,10 @@ class NotifySettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
+    # Comma-separated lists; SHOPS_CONFIG adds shops with their own targets and filters
     etsy_shop_name: str | None = None
+    etsy_shop_id: str | None = None
+    shops_config: Path | None = None
 
     db_path: Path = Path("shop-notify.db")
     log_file: Path | None = Path("shop-notify.log")
@@ -80,6 +85,7 @@ class NotifySettings(BaseSettings):
         "notify_config",
         "notify_template_dir",
         "filter_config",
+        "shops_config",
         "notify_min_price",
         "notify_max_price",
         mode="before",
@@ -87,6 +93,17 @@ class NotifySettings(BaseSettings):
     @classmethod
     def _empty_path_is_none(cls, value: object) -> object:
         return None if value == "" else value
+
+    @field_validator("etsy_shop_name", "etsy_shop_id", mode="before")
+    @classmethod
+    def _shop_list(cls, value: object) -> object:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+        return None if isinstance(value, str) and not value.strip() else value
+
+    def shops(self) -> list[ShopConfig]:
+        """The configured shops; raises ``ShopConfigError`` if they are invalid."""
+        return configured_shops(self.etsy_shop_name, self.etsy_shop_id, self.shops_config)
 
     @field_validator(
         "notify_urls",
@@ -149,7 +166,6 @@ class Settings(NotifySettings):
     etsy_api_key: SecretStr
     etsy_shared_secret: SecretStr
     etsy_api_endpoint: str = "https://openapi.etsy.com/v3/application/"
-    etsy_shop_id: int | None = None
 
     poll_interval: int = Field(default=300, ge=10)
     # Hours a notified listing must be missing from the shop before it counts as gone
@@ -161,8 +177,8 @@ class Settings(NotifySettings):
 
     @model_validator(mode="after")
     def _require_shop(self) -> Self:
-        if self.etsy_shop_id is None and not self.etsy_shop_name:
-            raise ValueError("either ETSY_SHOP_ID or ETSY_SHOP_NAME must be set")
+        if self.etsy_shop_id is None and not self.etsy_shop_name and not self.shops_config:
+            raise ValueError("ETSY_SHOP_ID, ETSY_SHOP_NAME or SHOPS_CONFIG must be set")
         return self
 
     @property
@@ -170,10 +186,13 @@ class Settings(NotifySettings):
         """Heartbeat file, by default next to the database."""
         return self.heartbeat_file or self.db_path.with_suffix(".heartbeat")
 
-    @property
-    def heartbeat_max_age(self) -> float:
-        """Seconds after which a missing heartbeat update counts as unhealthy."""
-        return 2 * self.poll_interval + 60
+    def heartbeat_max_age(self, interval: float | None = None) -> float:
+        """Seconds after which a missing heartbeat update counts as unhealthy.
+
+        ``interval`` is the effective poll interval recorded in the heartbeat file, which
+        can be longer than ``POLL_INTERVAL`` to stay within the Etsy request quota.
+        """
+        return 2 * max(self.poll_interval, interval or 0) + 60
 
 
 class ApiSettings(BaseSettings):

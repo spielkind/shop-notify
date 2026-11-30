@@ -8,12 +8,13 @@ import time
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 from types import FrameType
 from typing import TypedDict
 
-from shop_notify import __version__, api, poller
+from shop_notify import __version__, api, poller, shops
 from shop_notify.config import ApiSettings, NotifySettings, Settings
-from shop_notify.db import ListingStore, ShopMismatchError
+from shop_notify.db import ListingStore
 from shop_notify.etsy import EtsyClient, EtsyError
 from shop_notify.filters import FilterError, Filters
 from shop_notify.models import Listing, Money
@@ -113,16 +114,45 @@ def load_filters(settings: NotifySettings) -> Filters:
     return filters
 
 
-def resolve_shop_id(client: EtsyClient, settings: Settings) -> int:
-    if settings.etsy_shop_id is not None:
-        return settings.etsy_shop_id
-    assert settings.etsy_shop_name
+def load_shops(settings: NotifySettings) -> list[shops.ShopConfig]:
     try:
-        shop_id = client.find_shop_id(settings.etsy_shop_name)
-    except EtsyError as e:
-        raise SystemExit(f"Could not resolve shop {settings.etsy_shop_name!r}: {e}") from e
-    log.info("Watching shop %s (ID %d)", settings.etsy_shop_name, shop_id)
-    return shop_id
+        return settings.shops()
+    except shops.ShopConfigError as e:
+        raise SystemExit(f"Invalid shop configuration: {e}") from e
+
+
+def resolve_shops(
+    client: EtsyClient, settings: Settings, notifier: Notifier, filters: Filters
+) -> tuple[list[shops.Shop], dict[str, frozenset[int] | None]]:
+    """The shops to watch, and the shops each notification target receives."""
+    groups = settings.schedule().groups
+    try:
+        watched = shops.resolve(client, load_shops(settings), filters)
+        warnings = shops.check_tags(watched, notifier.tags, groups)
+    except shops.ShopConfigError as e:
+        raise SystemExit(f"Invalid shop configuration: {e}") from e
+    for warning in warnings:
+        log.warning("%s", warning)
+    if len(watched) == 1:
+        log.info("Watching shop %s (ID %d)", watched[0].label, watched[0].shop_id)
+    else:
+        log.info(
+            "Watching shops: %s",
+            ", ".join(f"{shop.label} (ID {shop.shop_id})" for shop in watched),
+        )
+    for shop in watched:
+        if shop.notify or shop.shop_filters.active:
+            details = [f"notify {', '.join(sorted(shop.notify))}"] if shop.notify else []
+            log.info("%s: %s", shop.label, "; ".join(details + shop.shop_filters.describe()))
+    return watched, shops.target_shops(watched, notifier.tags, groups)
+
+
+def read_heartbeat_interval(path: Path) -> float | None:
+    """The effective poll interval the poller wrote into the heartbeat file, if any."""
+    try:
+        return float(path.read_text(encoding="utf-8").strip())
+    except OSError, ValueError:
+        return None
 
 
 def healthcheck(settings: Settings, now: float | None = None) -> int:
@@ -133,7 +163,7 @@ def healthcheck(settings: Settings, now: float | None = None) -> int:
     except FileNotFoundError:
         print(f"unhealthy: no heartbeat yet ({path})")
         return 1
-    if age > settings.heartbeat_max_age:
+    if age > settings.heartbeat_max_age(read_heartbeat_interval(path)):
         print(f"unhealthy: last successful poll {age / 60:.0f} min ago")
         return 1
     print(f"healthy: last successful poll {age:.0f} s ago")
@@ -189,43 +219,95 @@ def run(settings: Settings, *, once: bool = False) -> int:
         base_url=settings.etsy_api_endpoint,
     ) as client:
         try:
-            shop_id = resolve_shop_id(client, settings)
-            try:
-                store.check_shop(shop_id)
-            except ShopMismatchError as e:
-                raise SystemExit(f"{settings.db_path}: {e}") from e
-            systemd.ready(f"Watching shop {settings.etsy_shop_name or shop_id}")
+            watched, target_shops = resolve_shops(client, settings, notifier, filters)
+            store.register_shops(watched)
+            if len(watched) == 1:
+                systemd.ready(f"Watching shop {watched[0].name or watched[0].shop_id}")
+            else:
+                systemd.ready(f"Watching {len(watched)} shops")
+            interval = 0.0
             while not stop.is_set():
-                try:
-                    new = poller.run_once(
+                previous, interval = (
+                    interval,
+                    poller.effective_interval(
+                        settings.poll_interval,
+                        poller.requests_per_round(store, [shop.shop_id for shop in watched]),
+                        client.quota,
+                    ),
+                )
+                if not previous or abs(interval - previous) > 0.1 * previous:
+                    log.info(
+                        "Polling %d shop(s) every %.0f s (POLL_INTERVAL %d s)",
+                        len(watched),
+                        interval,
+                        settings.poll_interval,
+                    )
+                succeeded = 0
+                for shop in watched:
+                    if stop.is_set():
+                        break
+                    succeeded += poll_shop(
                         client,
                         store,
                         notifier,
-                        shop_id,
-                        notify_existing=settings.notify_existing_on_first_run,
-                        forget_after_hours=settings.forget_after_hours,
-                        filters=filters,
-                        schedule=settings.schedule(),
+                        shop,
+                        settings=settings,
+                        target_shops=target_shops,
+                        systemd=systemd,
+                        interval=interval,
+                        several=len(watched) > 1,
                     )
-                    settings.heartbeat_path.touch()
-                    systemd.status(f"Last poll {_now()}: {new} new item(s){_quota_status(client)}")
-                    failed = False
-                except (EtsyError, NotificationError) as e:
-                    log.error("%s", e)
-                    systemd.status(f"Last poll {_now()} failed: {str(e)[:200]}")
-                    failed = True
-                except Exception:
-                    log.exception("Unexpected error during poll")
-                    systemd.status(f"Last poll {_now()} failed with an unexpected error")
-                    failed = True
+                    if not once:
+                        # Spread the polls of the shops over the interval
+                        wait_for_next_poll(stop, interval / len(watched), systemd)
                 if once:
-                    return 1 if failed else 0
-                wait_for_next_poll(stop, settings.poll_interval, systemd)
+                    return 0 if succeeded == len(watched) else 1
             # Stopped before the first poll: with --once, nothing was polled
             return 1 if once else 0
         finally:
             systemd.stopping()
             store.close()
+
+
+def poll_shop(
+    client: EtsyClient,
+    store: ListingStore,
+    notifier: Notifier,
+    shop: shops.Shop,
+    *,
+    settings: Settings,
+    target_shops: dict[str, frozenset[int] | None],
+    systemd: SystemdNotifier,
+    interval: float,
+    several: bool = False,
+) -> bool:
+    """Poll one shop; True if it succeeded."""
+    poll = f"Last poll {_now()}" + (f" of {shop.label}" if several else "")
+    try:
+        new = poller.run_once(
+            client,
+            store,
+            notifier,
+            shop.shop_id,
+            notify_existing=settings.notify_existing_on_first_run,
+            forget_after_hours=settings.forget_after_hours,
+            filters=shop.filters,
+            schedule=settings.schedule(),
+            target_shops=target_shops,
+            shop_label=shop.label,
+        )
+    except (EtsyError, NotificationError) as e:
+        log.error("%s", e)
+        systemd.status(f"{poll} failed: {str(e)[:200]}")
+        return False
+    except Exception:
+        log.exception("Unexpected error during poll")
+        systemd.status(f"{poll} failed with an unexpected error")
+        return False
+    # The effective interval lets the healthcheck allow for a longer one
+    settings.heartbeat_path.write_text(f"{interval:.0f}\n", encoding="utf-8")
+    systemd.status(f"{poll}: {new} new item(s){_quota_status(client)}")
+    return True
 
 
 SAMPLE_IMAGE_URL = (
@@ -364,8 +446,16 @@ def history(
         return 1
     store = ListingStore(settings.db_path)
     try:
+        # With several shops, each line names its shop
+        labels = {shop.shop_id: shop.label for shop in store.shops()}
+        several = len(labels) > 1
+
+        def shop_of(shop_id: int | None) -> str:
+            return f"{labels.get(shop_id, '-') if shop_id else '-':<16}  " if several else ""
+
         if polls:
             start = time.time() - (since if since is not None else 86400)
+            poll_shops = store.poll_shops(start)
             for poll in store.polls(since=start):
                 if poll.error:
                     line = f"failed: {poll.error}"
@@ -382,7 +472,7 @@ def history(
                         "filtered": poll.filtered,
                     }
                     line += "".join(f", {n} {k}" for k, n in changes.items() if n)
-                print(f"{_local(poll.time)}  {line}")
+                print(f"{_local(poll.time)}  {shop_of(poll_shops.get(poll.id))}{line}")
             return 0
         default = 7 * 86400 if listing_id is None else None
         period = since if since is not None else default
@@ -391,9 +481,14 @@ def history(
         if listing_id is not None and not events:
             print(f"Listing {listing_id} is not in the database")
             return 1
+        listing_shops = store.listing_shops({event.listing_id for event in events})
         for event in events:
             details = _format_details(event.details)
-            line = f"{_local(event.time)}  {event.listing_id:>11}  {event.event:<13}  {event.title}"
+            shop = shop_of(listing_shops.get(event.listing_id))
+            line = (
+                f"{_local(event.time)}  {shop}{event.listing_id:>11}  {event.event:<13}  "
+                f"{event.title}"
+            )
             print(line + (f"  ({details})" if details else ""))
         return 0
     finally:
@@ -405,13 +500,34 @@ def check_filters(
     title: str | None = None,
     price: Decimal | None = None,
     since: float | None = None,
+    shop: str | None = None,
 ) -> int:
-    """Show whether a title, or the titles seen in a period, pass the configured filters."""
+    """Show whether a title, or the titles seen in a period, pass the configured filters.
+
+    With ``shop`` (a name or ID), the global filters combined with that shop's.
+    """
     try:
         filters = settings.filters()
-    except FilterError as e:
+        configs = settings.shops() if shop is not None else []
+    except (FilterError, shops.ShopConfigError) as e:
         print(f"Invalid filter configuration: {e}")
         return 1
+    shop_id = None
+    if shop is not None:
+        config = next(
+            (
+                c
+                for c in configs
+                if (c.name and c.name.casefold() == shop.casefold()) or str(c.shop_id) == shop
+            ),
+            None,
+        )
+        if config is None:
+            labels = ", ".join(c.label for c in configs)
+            print(f"{shop!r} is not a configured shop (configured: {labels})")
+            return 1
+        filters = filters.combine(config.filters, config.label)
+        shop_id = config.shop_id
     print("Filters: " + ("; ".join(filters.describe()) or "none - every item is notified"))
     if title is not None:
         checks = [(title, price, None if price is None else str(price))]
@@ -421,7 +537,16 @@ def check_filters(
             return 1
         store = ListingStore(settings.db_path)
         try:
-            listings = store.seen_since(time.time() - (since or 0))
+            if shop is not None and shop_id is None:
+                shop_id = next(
+                    (
+                        s.shop_id
+                        for s in store.shops()
+                        if (s.name or "").casefold() == shop.casefold()
+                    ),
+                    None,
+                )
+            listings = store.seen_since(time.time() - (since or 0), shop_id)
         finally:
             store.close()
         checks = [
@@ -487,6 +612,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--price", type=Decimal, help="check-filters only: price of the title to check"
     )
     parser.add_argument(
+        "--shop",
+        metavar="NAME_OR_ID",
+        help="check-filters only: use the filters of this shop as well (see SHOPS_CONFIG)",
+    )
+    parser.add_argument(
         "--url", help="test-notify only: send to this Apprise URL instead of the configured targets"
     )
     parser.add_argument(
@@ -495,7 +625,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
     command = args.command
-    only_for = {"url": "test-notify", "once": "run", "polls": "history", "price": "check-filters"}
+    only_for = {
+        "url": "test-notify",
+        "once": "run",
+        "polls": "history",
+        "price": "check-filters",
+        "shop": "check-filters",
+    }
     for option, allowed in only_for.items():
         value = getattr(args, option)
         if value and command != allowed:
@@ -518,7 +654,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     if command == "check-filters":
         if (args.argument is None) == (args.since is None):
             parser.error("check-filters needs either a title or --since")
-        raise SystemExit(check_filters(NotifySettings(), args.argument, args.price, args.since))
+        raise SystemExit(
+            check_filters(NotifySettings(), args.argument, args.price, args.since, args.shop)
+        )
     if command == "api":
         raise SystemExit(api.serve(ApiSettings()))
     settings = Settings()

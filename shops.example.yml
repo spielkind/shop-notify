@@ -1,0 +1,27 @@
+# Shops for Shop Notify: watch several Etsy shops in one instance.
+# Copy to shops.yml and set SHOPS_CONFIG=shops.yml in .env
+# (Docker: mount it, e.g. ./shops.yml:/config/shops.yml:ro, and set
+# SHOPS_CONFIG=/config/shops.yml). Documentation:
+# https://github.com/spielkind/shop-notify/blob/main/docs/multiple-shops.md
+#
+# - Each shop needs a "name" (as in etsy.com/shop/<name>) or an "id"; with both, the
+#   ID is watched and the name is shown in notifications.
+# - Shops in ETSY_SHOP_NAME / ETSY_SHOP_ID are watched as well; a shop listed there
+#   and here is the same shop and gets the settings from here.
+# - notify: Apprise tags (see notify.example.yml). Targets without tags receive every
+#   shop; a tagged target only the shops that name one of its tags.
+# - filters: the same rules as in filters.yml; they apply in addition to the global
+#   filters (NOTIFY_INCLUDE, FILTER_CONFIG, ...) - an item must pass both.
+# - Test a shop's filters: shop-notify check-filters --shop mabgraves "Some title"
+
+shops:
+  - name: mabgraves
+    notify: [family]
+    filters:
+      exclude:
+        - keyword: gift card
+      price:
+        max: 150
+
+  - id: 12345678
+    name: another-shop   # optional: shown in notifications

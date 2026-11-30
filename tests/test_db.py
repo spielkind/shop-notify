@@ -18,12 +18,12 @@ from shop_notify.db import (
     Event,
     EventSettings,
     ListingStore,
-    ShopMismatchError,
     StoredListing,
     UnknownCursorError,
 )
 from shop_notify.models import Listing, ListingImage, Money
 from shop_notify.scheduling import Schedule
+from shop_notify.shops import Shop
 from tests.helpers import deliver, make_listing, sync
 
 HOUR = 3600
@@ -762,20 +762,9 @@ def test_a_current_database_gets_tables_added_without_a_version_bump(tmp_path: P
         db.execute("DROP TABLE store_metadata")
         db.execute("DROP TABLE delivery_schedule")
     with ListingStore(path) as store:
-        store.check_shop(1)
+        store.register_shops([Shop(shop_id=1)])
     with ListingStore(path, readonly=True) as store:
         assert store.listings() == []
-
-
-def test_the_database_belongs_to_one_shop(tmp_path: Path) -> None:
-    path = tmp_path / "shop-notify.db"
-    with ListingStore(path) as store:
-        store.check_shop(42)
-        store.check_shop(42)
-    with ListingStore(path) as store:
-        store.check_shop(42)
-        with pytest.raises(ShopMismatchError, match=r"shop ID 42.*shop ID 7 - use a new DB_PATH"):
-            store.check_shop(7)
 
 
 def test_never_notified_listing_coming_back_is_new(store: ListingStore) -> None:

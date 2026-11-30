@@ -3,5 +3,5 @@
 {% if initial %}
 Erster Lauf: {{ count }} Artikel aktuell in {{ shop_name or "dem Shop" }} (gespeichert, nicht gemeldet)
 {% else %}
-{{ listings | summary }} in {{ shop_name or "dem Shop" }}
+{{ listings | summary }} in {% if shop_count > 1 %}{{ shop_count }} Shops{% else %}{{ shop_name or "dem Shop" }}{% endif %}
 {% endif %}
