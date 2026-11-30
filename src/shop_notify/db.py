@@ -589,7 +589,7 @@ class ListingStore:
                             "UPDATE listings SET shop_id = ? WHERE listing_id = ?",
                             (shop_id, item.listing_id),
                         )
-                        self._release(item.listing_id)
+                        self._release(item.listing_id, shop_id)
                     kind = self._update(item, row, now)
                     if kind == "back":
                         result.back += 1
@@ -616,16 +616,55 @@ class ListingStore:
         result.refilter.sort(key=lambda item: position[item.listing_id])
         return result
 
-    def _release(self, listing_id: int) -> None:
-        """Queue a held notice (see ``outbox.HELD``) of a listing that just got its shop."""
+    def _release(self, listing_id: int, shop_id: int) -> None:
+        """Route the waiting notice of a listing that just got its shop (or another one).
+
+        Targets that don't receive the new shop lose their rows; groups that miss the
+        notice get it, unless they were notified of it already (see ``Outbox.requeue``).
+        """
+        for (target,) in self._db.execute(
+            "SELECT target FROM notification_outbox WHERE listing_id = ?", (listing_id,)
+        ).fetchall():
+            if not self.outbox.receives(target, shop_id):
+                self._db.execute(
+                    "DELETE FROM notification_outbox WHERE listing_id = ? AND target = ?",
+                    (listing_id, target),
+                )
         row = self._db.execute(
-            """SELECT pending FROM listings WHERE listing_id = ? AND pending IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM notification_outbox o
-                               WHERE o.listing_id = listings.listing_id)""",
+            "SELECT pending FROM listings WHERE listing_id = ? AND pending IS NOT NULL",
             (listing_id,),
         ).fetchone()
         if row is not None:
             self.outbox.requeue(listing_id, Notice.model_validate_json(row[0]))
+
+    def forget_unassigned(self, forget_after: float) -> None:
+        """Count listings without a shop (from before schema 6) as gone once absent.
+
+        Such a listing is in none of the shops once every active shop has had a complete
+        poll since it was last seen, and ``forget_after`` seconds have passed: it is
+        marked as gone and its waiting notice is dropped, as no shop will release it.
+        """
+        now = int(time.time())
+        with self._db:
+            rows = self._db.execute(
+                """
+                UPDATE listings SET missing_since = COALESCE(missing_since, ?),
+                    gone_since = ?, pending = NULL, filtered = 0
+                WHERE shop_id IS NULL AND gone_since IS NULL AND last_seen < ?
+                    AND last_seen < (
+                        SELECT CASE WHEN COUNT(polled) = COUNT(*) THEN MIN(polled) END
+                        FROM (SELECT (SELECT MAX(time) FROM polls p
+                                      WHERE p.shop_id = s.shop_id AND p.complete = 1) polled
+                              FROM shops s WHERE s.active = 1))
+                RETURNING listing_id
+                """,
+                (now, now, now - forget_after),
+            ).fetchall()
+            for (listing_id,) in rows:
+                self.outbox.discard(listing_id)
+                self._event(listing_id, now, "gone")
+        if rows:
+            log.info("%d listing(s) without a shop are in none of the shops: gone", len(rows))
 
     def pending(self, order: Sequence[Listing] = (), shop_id: int | None = None) -> list[Listing]:
         """The listings with a queued notification, in the given order, others last.
@@ -990,7 +1029,7 @@ class ListingStore:
                 count,
             )
         unassigned = self._db.execute(
-            "SELECT COUNT(*) FROM listings WHERE shop_id IS NULL"
+            "SELECT COUNT(*) FROM listings WHERE shop_id IS NULL AND gone_since IS NULL"
         ).fetchone()[0]
         if unassigned:
             log.warning(

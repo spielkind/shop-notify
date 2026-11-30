@@ -290,6 +290,7 @@ def run_once(
             error=error,
             shop_id=shop_id,
         )
+        store.forget_unassigned(forget_after)
 
 
 def deliver_outbox(

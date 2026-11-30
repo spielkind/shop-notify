@@ -761,3 +761,40 @@ def test_a_held_digest_waits_for_the_next_slot(tmp_path: Path) -> None:
         outbox = store.configure_delivery({"t": "d"}, schedule)
         assert outbox.ready(first + 120) == {}  # no extra digest
         assert [item.listing_id for item in outbox.ready(second)["t"]] == [10]
+
+
+def test_a_listing_moving_to_another_shop_keeps_its_notice(tmp_path: Path) -> None:
+    with ListingStore(tmp_path / "test.db") as store:
+        store.register_shops([Shop(1), Shop(2)])
+        store.configure_delivery(
+            {"a": "", "b": "", "all": ""}, Schedule(), {"a": frozenset({1}), "b": frozenset({2})}
+        )
+        store.sync([make_listing(10)], shop_id=1)
+        store.sync([make_listing(10)], shop_id=2)
+        assert _ready(store) == {"all": [10], "b": [10]}
+
+
+def test_listings_without_a_shop_in_none_of_the_shops_are_gone(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    path = tmp_path / "test.db"
+    with ListingStore(path) as store:
+        store.configure_delivery({"t": ""}, Schedule())
+        store.sync([make_listing(1)])
+    _as_version_5(path, None)
+    notifier = Recorder()
+    client = _client({})
+    later = time.time() + 10
+    with ListingStore(path) as store, patch("time.time", return_value=later):
+        store.register_shops([Shop(1), Shop(2)])
+        poller.run_once(client, store, notifier, 1, forget_after_hours=0)
+        assert len(store.pending()) == 1  # shop 2 wasn't polled yet
+        poller.run_once(client, store, notifier, 2, forget_after_hours=0)
+        assert store.pending() == []
+        assert store.listing(1).status == "gone"  # type: ignore[union-attr]
+        assert "1 listing(s) without a shop are in none of the shops: gone" in caplog.text
+    caplog.clear()
+    with ListingStore(path) as store:
+        store.register_shops([Shop(1), Shop(2)])
+    assert "don't belong to a shop yet" not in caplog.text

@@ -168,8 +168,13 @@ A database of version 1.x belongs to one shop; the upgrade assigns its listings 
 to that shop. If it doesn't know its shop (it never ran 1.9.1 or later), its listings
 belong to the only configured shop; with several shops, each listing is assigned when a
 shop returns it, and its waiting notifications are held until then and then go through
-that shop's filters and targets (that poll isn't a first run). Etsy listing IDs are unique across shops, so a listing that moves to another
-watched shop is simply moved (logged).
+that shop's filters and targets (that poll isn't a first run). A listing that none of the shops
+returns – once each of them has had a complete poll since the listing was last seen, and
+`FORGET_AFTER_HOURS` have passed – counts as gone, and its waiting notification is dropped.
+
+Etsy listing IDs are unique across shops, so a listing that moves to another watched shop
+is simply moved (logged); a notification still waiting for it goes to the targets of its
+new shop (groups that got it already don't get it again).
 
 ## History
 
