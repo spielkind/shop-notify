@@ -1,6 +1,7 @@
 import email
 import logging
 import logging.handlers
+import os
 import signal
 import time
 from collections.abc import Sequence
@@ -1134,6 +1135,35 @@ def test_run_once_flag_polls_once_and_exits(
     assert calls == [1]
     wait.assert_not_called()
     assert (tmp_path / "test.heartbeat").exists() == (error is None)
+
+
+@pytest.mark.usefixtures("restore_signals", "restore_logging")
+def test_run_once_flag_fails_if_stopped_before_polling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for key, value in {
+        "ETSY_API_KEY": "key",
+        "ETSY_SHARED_SECRET": "secret",
+        "ETSY_SHOP_ID": "42",
+        "DB_PATH": str(tmp_path / "test.db"),
+        "LOG_FILE": "",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    def stopped(*_args: object) -> int:
+        os.kill(os.getpid(), signal.SIGTERM)
+        return 42
+
+    with (
+        patch.object(cli, "resolve_shop_id", stopped),
+        patch.object(poller, "run_once") as run_once,
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        cli.main(["run", "--once"])
+
+    assert exit_info.value.code == 1
+    run_once.assert_not_called()
+    assert not (tmp_path / "test.heartbeat").exists()
 
 
 def test_once_only_with_run(capsys: pytest.CaptureFixture[str]) -> None:

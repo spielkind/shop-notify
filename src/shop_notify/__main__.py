@@ -221,7 +221,8 @@ def run(settings: Settings, *, once: bool = False) -> int:
                 if once:
                     return 1 if failed else 0
                 wait_for_next_poll(stop, settings.poll_interval, systemd)
-            return 0
+            # Stopped before the first poll: with --once, nothing was polled
+            return 1 if once else 0
         finally:
             systemd.stopping()
             store.close()
@@ -497,7 +498,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     only_for = {"url": "test-notify", "once": "run", "polls": "history", "price": "check-filters"}
     for option, allowed in only_for.items():
         value = getattr(args, option)
-        if value is not None and value is not False and command != allowed:
+        if value and command != allowed:
             parser.error(f"--{option} can only be used with {allowed}")
     uses_argument = args.argument is not None or args.since is not None
     if uses_argument and command not in ("history", "check-filters"):
