@@ -5,7 +5,7 @@
 | Name                              |    Stmts |     Miss |   Branch |   BrPart |    Cover |   Missing |
 |---------------------------------- | -------: | -------: | -------: | -------: | -------: | --------: |
 | src/shop\_notify/\_\_init\_\_.py  |        2 |        0 |        0 |        0 |     100% |           |
-| src/shop\_notify/\_\_main\_\_.py  |      429 |        0 |      142 |        0 |     100% |           |
+| src/shop\_notify/\_\_main\_\_.py  |      290 |        0 |       86 |        0 |     100% |           |
 | src/shop\_notify/api.py           |      204 |        0 |       14 |        0 |     100% |           |
 | src/shop\_notify/config.py        |       98 |        0 |        6 |        0 |     100% |           |
 | src/shop\_notify/db.py            |      454 |        0 |      150 |        0 |     100% |           |
@@ -14,9 +14,10 @@
 | src/shop\_notify/models.py        |       66 |        0 |        2 |        0 |     100% |           |
 | src/shop\_notify/notifications.py |      282 |        0 |       96 |        0 |     100% |           |
 | src/shop\_notify/outbox.py        |      140 |        0 |       56 |        0 |     100% |           |
+| src/shop\_notify/poller.py        |      156 |        0 |       58 |        0 |     100% |           |
 | src/shop\_notify/scheduling.py    |       61 |        0 |       26 |        0 |     100% |           |
 | src/shop\_notify/systemd.py       |       37 |        0 |        6 |        0 |     100% |           |
-| **TOTAL**                         | **2083** |    **0** |  **568** |    **0** | **100%** |           |
+| **TOTAL**                         | **2100** |    **0** |  **570** |    **0** | **100%** |           |
 
 
 ## Setup coverage badge
