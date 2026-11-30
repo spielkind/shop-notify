@@ -211,17 +211,19 @@ def resolve(
 
 
 def target_shops(
-    shops: Sequence[Shop], tags: Mapping[str, frozenset[str]], digest_groups: Iterable[str]
+    shops: Sequence[Shop], tags: Mapping[str, frozenset[str]]
 ) -> dict[str, frozenset[int] | None]:
     """The shops each delivery target receives; None = all shops.
 
-    A target without tags (other than a digest group of ``NOTIFY_DIGEST``) receives all
-    shops; one with tags only the shops whose ``notify`` names one of them.
+    A target's routing tags are those of its tags that a shop names in ``notify``
+    (digest-group tags included). A target without such tags receives all shops, so
+    untagged targets and digest groups without ``shops.yml`` work as before; one with
+    routing tags only the shops naming one of them.
     """
-    groups = set(digest_groups)
+    referenced = set().union(*(shop.notify for shop in shops))
     routes: dict[str, frozenset[int] | None] = {}
     for target, target_tags in tags.items():
-        routing = target_tags - groups
+        routing = target_tags & referenced
         routes[target] = (
             frozenset(shop.shop_id for shop in shops if shop.notify & routing) if routing else None
         )
@@ -231,8 +233,11 @@ def target_shops(
 def check_tags(
     shops: Sequence[Shop], tags: Mapping[str, frozenset[str]], digest_groups: Iterable[str]
 ) -> list[str]:
-    """Raise ``ShopConfigError`` for unknown tags; return warnings about unused ones."""
-    groups = set(digest_groups)
+    """Raise ``ShopConfigError`` for unknown tags; return warnings about ignored ones.
+
+    Once any shop routes by tags, a target tag that no shop names and that isn't a
+    digest group is probably a typo: it is ignored, and is warned about.
+    """
     known = set().union(*tags.values()) if tags else set()
     for shop in shops:
         unknown = shop.notify - known
@@ -241,16 +246,11 @@ def check_tags(
                 f"{shop.label}: notify names tag(s) {', '.join(sorted(unknown))} that no "
                 "notification target has"
             )
-        digest = shop.notify & groups
-        if digest:
-            raise ShopConfigError(
-                f"{shop.label}: notify names the digest group(s) {', '.join(sorted(digest))}; "
-                "their targets receive all shops already"
-            )
     used = set().union(*(shop.notify for shop in shops))
-    unused = known - used - groups
+    if not used:
+        return []
     return [
-        f"Notification tag {tag!r} is not used by any shop nor a digest group - "
-        "targets with only such tags receive nothing"
-        for tag in sorted(unused)
+        f"Notification tag {tag!r} is named by no shop's notify and is no digest group - "
+        "it is ignored (a target without other such tags receives all shops)"
+        for tag in sorted(known - used - set(digest_groups))
     ]

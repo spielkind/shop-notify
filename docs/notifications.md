@@ -48,8 +48,9 @@ urls:
 - `family` gets a daily summary at 08:00; `oma` gets a weekly summary on Monday
   at 08:00. Daily/weekly are the supported cadences. A service may have **at most
   one configured digest-group tag**; ambiguous services are rejected at startup.
-  Other tags don't change delivery timing; with [several shops](multiple-shops.md#who-receives-what)
-  they select the shops a target receives. Untagged destinations and the console
+  Other tags don't change delivery timing. With [several shops](multiple-shops.md#who-receives-what),
+  tags that a shop names in `notify` – digest-group tags too – select the shops a target
+  receives, e.g. `family` a daily digest of one shop only. Untagged destinations and the console
   remain immediate, subject to quiet hours.
 - All times use the poller's local timezone (`TZ` in Docker, otherwise the system
   timezone), not the recipient's. Times must be `HH:MM`; days are `mon` through

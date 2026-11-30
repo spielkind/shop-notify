@@ -16,9 +16,11 @@ are not adapted yet.
   comma-separated lists; `SHOPS_CONFIG` points to a `shops.yml` (see
   `shops.example.yml`) with per-shop recipients (`notify`: Apprise tags) and filters that
   apply in addition to the global ones (docs/multiple-shops.md)
-- Untagged targets receive all shops, tagged targets only the shops naming one of their
-  tags; digest groups work as before. Invalid shop settings and unknown tags stop the
-  start; unused tags are warned about
+- Targets whose tags no shop names (or without tags) receive all shops; a target with a
+  tag named in a shop's `notify` only the shops naming one of its tags. Digest-group tags
+  can be named too (e.g. `family` gets a daily digest of one shop only); without
+  `shops.yml`, digest groups work as before. Invalid shop settings and unknown tags stop
+  the start; target tags ignored by the routing are warned about
 - Notifications name the shop of each item; summaries of several shops are grouped by
   shop ("5 new items in 2 shops")
 - The poll interval is lengthened automatically to keep the polls of all shops within

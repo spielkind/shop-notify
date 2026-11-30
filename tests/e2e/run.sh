@@ -20,6 +20,10 @@
 #      requests for another host name are rejected
 #   9-11. the UI behind Caddy (the Caddyfile of the repository), nginx and Apache (the
 #      examples of docs/web-ui.md): sign in, the pages show the history, sign out
+#   12. a second shop is added (shops.yml with its own filter and a tagged recipient) to
+#      the same database: its first run is only recorded, its filter holds back a gift
+#      card, the tagged recipient gets only the second shop, the untagged one both, and
+#      the poll history names the shops
 #
 # The ports (18080-18090, 18443-18445, 13000) don't clash with a real installation on the host.
 #
@@ -53,6 +57,8 @@ cleanup() {
   if ((status != 0)); then
     echo "--- shop-notify log ---"
     docker logs shop-notify-e2e 2>&1 | tail -40 || true
+    echo "--- shop-notify log (two shops) ---"
+    docker logs shop-notify-e2e-multi 2>&1 | tail -40 || true
     echo "--- API log ---"
     docker logs shop-notify-e2e-api 2>&1 | tail -20 || true
     echo "--- UI log ---"
@@ -62,7 +68,7 @@ cleanup() {
       docker logs "shop-notify-e2e-proxy-$proxy" 2>&1 | tail -20 || true
     done
   fi
-  docker rm -f shop-notify-e2e shop-notify-e2e-api shop-notify-e2e-ui \
+  docker rm -f shop-notify-e2e shop-notify-e2e-multi shop-notify-e2e-api shop-notify-e2e-ui \
     shop-notify-e2e-proxy-Caddy shop-notify-e2e-proxy-nginx shop-notify-e2e-proxy-Apache \
     mailpit-e2e >/dev/null 2>&1 || true
   [[ -n "${WORK:-}" ]] && rm -rf "$WORK"
@@ -331,5 +337,74 @@ for proxy in Caddy:$caddy_pid nginx:$nginx_pid Apache:$apache_pid; do
   fi
 done
 ((${#failed[@]} == 0)) || fail "web UI behind ${failed[*]}"
+
+echo "12. a second shop with its own filter and recipient"
+# The same database, now with two shops: the poller is replaced by one with shops.yml
+docker stop shop-notify-e2e >/dev/null
+curl -sf -X DELETE "$MAILPIT_API/messages" >/dev/null || fail "could not clear the mails"
+MULTI=$WORK/multi
+mkdir -p "$MULTI"
+cat > "$MULTI/shops.yml" <<'YAML'
+shops:
+  - name: SecondShop
+    notify: [second]
+    filters:
+      exclude:
+        - keyword: gift card
+YAML
+cat > "$MULTI/notify.yml" <<YAML
+urls:
+  - "mailto://localhost:$SMTP_PORT?mode=insecure&from=shop-notify@example.com&to=me@example.com" # gitleaks:allow
+  - "mailto://localhost:$SMTP_PORT?mode=insecure&from=shop-notify@example.com&to=second@example.com": # gitleaks:allow
+      - tag: second
+YAML
+chmod 755 "$MULTI"
+chmod 644 "$MULTI/"*.yml
+docker run -d --name shop-notify-e2e-multi --network host --volumes-from shop-notify-e2e \
+  -v "$MULTI:/config:ro" \
+  -e ETSY_API_KEY=e2e-key -e ETSY_SHARED_SECRET=e2e-secret \
+  -e ETSY_API_ENDPOINT="http://localhost:$ETSY_PORT/v3/application/" \
+  -e ETSY_SHOP_NAME=TestShop -e SHOPS_CONFIG=/config/shops.yml \
+  -e POLL_INTERVAL=10 -e FORGET_AFTER_HOURS=0.01 \
+  -e 'NOTIFY_EXCLUDE_REGEX=^reserved\b' -e NOTIFY_EVENTS=new,back,restocked \
+  -e NOTIFY_CONFIG=/config/notify.yml \
+  "$IMAGE" >/dev/null
+multi_log_has() { local log; log=$(docker logs shop-notify-e2e-multi 2>&1); grep -q -- "$1" <<<"$log"; }
+# mails_to ADDRESS – number of mails to ADDRESS
+mails_to() {
+  curl -sfG "$MAILPIT_API/search" --data-urlencode "query=to:$1" | jq -r .messages_count
+}
+second_first_run() { multi_log_has "First run: 2 existing item(s) recorded for SecondShop"; }
+wait_for 60 second_first_run || fail "first run of the second shop not logged"
+multi_log_has "Watching shops: TestShop (ID 4711), SecondShop (ID 4712)" \
+  || fail "the shops are not logged"
+multi_log_has "recorded for TestShop" && fail "the first shop had another first run"
+sleep 5
+[[ $(mail_count) == 0 ]] || fail "mail sent when the second shop was added"
+
+curl -sf -X POST "http://localhost:$ETSY_PORT/_add?shop=2&title=Gift+card+for+25+EUR" >/dev/null
+gift_card_filtered() {
+  multi_log_has "Filtered (exclude keyword 'gift card'): Gift card for 25 EUR"
+}
+wait_for 30 gift_card_filtered || fail "the filter of the second shop did not apply"
+[[ $(mail_count) == 0 ]] || fail "mail sent for a filtered listing"
+
+curl -sf -X POST "http://localhost:$ETSY_PORT/_add" >/dev/null
+curl -sf -X POST "http://localhost:$ETSY_PORT/_add?shop=2" >/dev/null
+routed() { [[ $(mails_to me@example.com) == 2 && $(mails_to second@example.com) == 1 ]]; }
+wait_for 60 routed || fail "mails not routed: me $(mails_to me@example.com), second $(mails_to second@example.com)"
+sleep 5
+routed || fail "unexpected further mails"
+subjects() {
+  curl -sfG "$MAILPIT_API/search" --data-urlencode "query=to:$1" \
+    | jq -c '[.messages[].Subject] | sort'
+}
+[[ $(subjects second@example.com) == '["1 new item in SecondShop"]' ]] \
+  || fail "tagged recipient got $(subjects second@example.com)"
+[[ $(subjects me@example.com) == '["1 new item in SecondShop","1 new item in TestShop"]' ]] \
+  || fail "untagged recipient got $(subjects me@example.com)"
+polls=$(docker exec shop-notify-e2e-multi shop-notify history --polls)
+grep -q "SecondShop" <<<"$polls" && grep -q "TestShop" <<<"$polls" \
+  || fail "the poll history doesn't name the shops"
 
 echo "OK"

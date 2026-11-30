@@ -207,10 +207,10 @@ def test_resolve_shops_with_shops_config(tmp_path: Path, caplog: pytest.LogCaptu
     watched, routes = cli.resolve_shops(client, _settings(shops_config=config), notifier, Filters())
 
     assert [shop.label for shop in watched] == ["shop 42", "other", "shop 8"]
-    assert sorted(routes.values(), key=str) == [None, frozenset(), frozenset({99})]
+    assert sorted(routes.values(), key=str) == [None, None, frozenset({99})]
     assert "Watching shops: shop 42 (ID 42), other (ID 99), shop 8 (ID 8)" in caplog.text
     assert "other: notify family; exclude keyword 'gift card'" in caplog.text
-    assert "Notification tag 'unused' is not used by any shop" in caplog.text
+    assert "Notification tag 'unused' is named by no shop's notify" in caplog.text
 
     config.write_text("shops:\n  - name: other\n    notify: [nope]\n")
     with pytest.raises(SystemExit, match="Invalid shop configuration: other: notify names"):

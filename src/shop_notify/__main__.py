@@ -144,7 +144,7 @@ def resolve_shops(
         if shop.notify or shop.shop_filters.active:
             details = [f"notify {', '.join(sorted(shop.notify))}"] if shop.notify else []
             log.info("%s: %s", shop.label, "; ".join(details + shop.shop_filters.describe()))
-    return watched, shops.target_shops(watched, notifier.tags, groups)
+    return watched, shops.target_shops(watched, notifier.tags)
 
 
 def read_heartbeat_interval(path: Path) -> float | None:

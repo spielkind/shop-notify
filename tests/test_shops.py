@@ -183,31 +183,47 @@ def test_resolving_shops() -> None:
 
 
 def test_routing_by_tags() -> None:
-    shops = [Shop(1, notify=frozenset({"me"})), Shop(2, notify=frozenset({"family", "me"}))]
+    shops = [
+        Shop(1, notify=frozenset({"me", "family"})),
+        Shop(2, notify=frozenset({"oma", "me"})),
+    ]
     tags = {
         "untagged": frozenset(),
         "digest": frozenset({"daily"}),
-        "me": frozenset({"me", "daily"}),
-        "family": frozenset({"family"}),
-        "unused": frozenset({"spare"}),
+        "family": frozenset({"family", "daily"}),
+        "oma": frozenset({"oma", "weekly"}),
+        "me": frozenset({"me", "spare"}),
+        "spare": frozenset({"spare"}),
     }
 
-    assert target_shops(shops, tags, ["daily"]) == {
+    assert target_shops(shops, tags) == {
         "untagged": None,
         "digest": None,
+        "family": frozenset({1}),
+        "oma": frozenset({2}),
         "me": frozenset({1, 2}),
-        "family": frozenset({2}),
-        "unused": frozenset(),
+        "spare": None,
     }
-    assert check_tags(shops, tags, ["daily"]) == [
-        "Notification tag 'spare' is not used by any shop nor a digest group - "
-        "targets with only such tags receive nothing"
+    assert check_tags(shops, tags, ["daily", "weekly"]) == [
+        "Notification tag 'spare' is named by no shop's notify and is no digest group - "
+        "it is ignored (a target without other such tags receives all shops)"
     ]
-    assert check_tags([Shop(1)], {}, []) == []
+    # Without routing by tags, tags are left alone (as in 1.x)
+    assert check_tags([Shop(1)], tags, []) == []
+    assert target_shops([Shop(1)], tags) == dict.fromkeys(tags)
     with pytest.raises(ShopConfigError, match=r"shop 1: notify names tag.s. me that no"):
         check_tags([Shop(1, notify=frozenset({"me"}))], {}, [])
-    with pytest.raises(ShopConfigError, match=r"names the digest group.s. daily"):
-        check_tags([Shop(1, notify=frozenset({"daily"}))], tags, ["daily"])
+
+
+def test_a_digest_group_can_select_shops() -> None:
+    shops = [Shop(1, notify=frozenset({"family"})), Shop(2, notify=frozenset({"oma"}))]
+    tags = {"phone": frozenset(), "family": frozenset({"family"}), "oma": frozenset({"oma"})}
+    assert check_tags(shops, tags, ["family", "oma"]) == []
+    assert target_shops(shops, tags) == {
+        "phone": None,
+        "family": frozenset({1}),
+        "oma": frozenset({2}),
+    }
 
 
 def test_combined_filters() -> None:

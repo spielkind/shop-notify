@@ -40,31 +40,50 @@ Shops configured by ID only are shown as "shop 12345678" unless `shops.yml` give
 `name`.
 
 Everything is checked at startup, which stops with a clear message for invalid filters,
-duplicate shops, or a `notify` tag that no notification target has. A tag on a target
-that no shop names and that isn't a digest group (`NOTIFY_DIGEST`) is logged as a warning:
-a target with only such tags receives nothing.
+duplicate shops, or a `notify` tag that no notification target has. Once a shop names
+tags in `notify`, a tag on a target that no shop names and that isn't a digest group
+(`NOTIFY_DIGEST`) is logged as a warning – it is probably a typo, and it is ignored.
 
 ## Who receives what
 
-- **Targets without tags** (and the console) receive the notifications of **all** shops,
-  as before.
-- A shop's `notify` tags **add** the targets carrying them: a **tagged target** receives
-  only the shops whose `notify` names one of its tags.
-- [Digest groups](notifications.md#quiet-hours-and-recipient-digests) keep working: a
-  digest-group tag sets the cadence of a target and doesn't restrict the shops it
-  receives. A target can have several tags for shops, but at most one digest-group tag.
-  A shop can't name a digest group in `notify` (those targets receive all shops anyway).
+A target's **routing tags** are those of its Apprise tags that some shop names in
+`notify` – digest-group tags included.
 
-Example `notify.yml` for the `shops.yml` above:
+- A target **without routing tags** receives the notifications of **all** shops: untagged
+  targets, the console, and targets whose tags no shop names (e.g. a 1.8/1.9 digest group
+  `family:daily` without `shops.yml` keeps working unchanged).
+- A target **with routing tags** receives only the shops whose `notify` names one of them.
+- [Digest groups](notifications.md#quiet-hours-and-recipient-digests) still set the
+  cadence: a digest-group tag that a shop names in `notify` both selects the shop and
+  makes the target a digest. A target can carry several tags, but at most one digest-group
+  tag.
+
+Example: the phone gets everything immediately, `family` a daily digest of `mabgraves`
+only, `oma` a weekly digest of `another-shop` only.
+
+```dotenv
+NOTIFY_DIGEST=family:daily,oma:weekly
+```
 
 ```yaml
+# shops.yml
+shops:
+  - name: mabgraves
+    notify: [family]
+  - name: another-shop
+    notify: [oma]
+```
+
+```yaml
+# notify.yml
 urls:
-  - ntfys://ntfy.sh/my-topic             # no tag: all shops
+  - ntfys://ntfy.sh/my-phone-topic          # no tag: all shops, immediately
   - mailtos://you:app-password@gmail.com:
       - to: family@example.com
-        tag: family                       # only mabgraves
-  - ntfys://ntfy.sh/oma-topic:
-      tag: oma                            # NOTIFY_DIGEST=oma:weekly: all shops, weekly
+        tag: family                          # mabgraves only, daily digest
+  - mailtos://you:app-password@gmail.com:
+      - to: oma@example.com
+        tag: oma                             # another-shop only, weekly digest
 ```
 
 Messages name the shop of each item. A summary with items of several shops groups them by
@@ -74,8 +93,22 @@ shop (subject e.g. "5 new items in 2 shops"); with a single shop it looks as bef
 
 The global filters (`NOTIFY_INCLUDE`, `NOTIFY_EXCLUDE`, …, `FILTER_CONFIG`) apply to all
 shops. A shop's `filters` apply **in addition**: an item is notified only if it passes
-both. For example, a global `exclude: reserved` and a shop's `price: max: 150` notify only
-items of that shop that aren't reserved and cost at most 150.
+both. They use exactly the syntax of [`filters.yml`](filters.md#setting-filters-in-filtersyml).
+For example, with `NOTIFY_EXCLUDE=reserved` in `.env` and
+
+```yaml
+shops:
+  - name: mabgraves
+    filters:
+      exclude:
+        - keyword: gift card
+        - regex: '\bcustom order\b'
+      price:
+        max: 150
+```
+
+only items of `mabgraves` that are neither reserved, gift cards nor custom orders and cost
+at most 150 are notified; other shops only need to pass the global filter.
 
 Test them with the shop's filters included:
 
