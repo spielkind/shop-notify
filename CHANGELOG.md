@@ -16,6 +16,9 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 - Both images with Debian's fixed glibc (`2.41-12+deb13u6`) and OpenSSL (`3.5.10`)
 - Web UI build tools: `semver` 7.8.6 (GHSA-rfgr-cjwv-66j6)
 
+### Internal
+- Docker workflow: no `grep -q` at the end of a pipe (ShellCheck SC2337)
+
 ## [2.0.0] - 2026-11-30
 
 Watch several shops in one instance (#7), with a reworked web UI. Existing single-shop
