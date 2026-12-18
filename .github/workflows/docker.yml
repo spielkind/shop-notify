@@ -51,8 +51,11 @@ jobs:
             echo "images=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE...HEAD" | grep -qE \
-            '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|README\.md|src/|ui/|tests/e2e/|scripts/|compose\.yaml|Caddyfile|docs/web-ui\.md|\.github/workflows/docker\.yml)'; then
+          # an assignment, so that a failing git diff fails the step (set -e)
+          changed="$(git diff --name-only "$BASE...HEAD")"
+          if grep -qE \
+            '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|README\.md|src/|ui/|tests/e2e/|scripts/|compose\.yaml|Caddyfile|docs/web-ui\.md|\.github/workflows/docker\.yml)' \
+            <<<"$changed"; then
             echo "images=true" >> "$GITHUB_OUTPUT"
           else
             echo "images=false" >> "$GITHUB_OUTPUT"
@@ -134,8 +137,10 @@ jobs:
       - name: Smoke test of the web UI
         run: |
           test "$(docker run --rm --entrypoint id shop-notify-ui:ci -u)" = "1000"
-          docker run --rm --tmpfs /data:uid=1000,gid=1000 --entrypoint shop-notify-ui shop-notify-ui:ci \
-            list-users | grep -q "No accounts yet"
+          # an assignment, so that a failing docker run fails the step (set -e)
+          users="$(docker run --rm --tmpfs /data:uid=1000,gid=1000 \
+            --entrypoint shop-notify-ui shop-notify-ui:ci list-users)"
+          grep -q "No accounts yet" <<<"$users"
           if docker run --rm --entrypoint sh shop-notify-ui:ci -c "command -v npm"; then
             echo "::error::npm is still in the image"
             exit 1
