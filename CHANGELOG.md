@@ -8,6 +8,14 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-18
+
+### Security
+- Web UI image with Node.js 26.15.1: a crafted JSON document could corrupt memory in
+  `JSON.parse()` (CVE-2026-143945, critical)
+- Both images with Debian's fixed glibc (`2.41-12+deb13u6`) and OpenSSL (`3.5.10`)
+- Web UI build tools: `semver` 7.8.6 (GHSA-rfgr-cjwv-66j6)
+
 ## [2.0.0] - 2026-11-30
 
 Watch several shops in one instance (#7), with a reworked web UI. Existing single-shop
@@ -495,7 +503,8 @@ until it has been verified against the real Etsy API with an approved key.
 
 Original version for the Etsy API v2 (never tagged).
 
-[Unreleased]: https://github.com/spielkind/shop-notify/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/spielkind/shop-notify/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/spielkind/shop-notify/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/spielkind/shop-notify/compare/v1.10.0...v2.0.0
 [1.10.0]: https://github.com/spielkind/shop-notify/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/spielkind/shop-notify/compare/v1.9.0...v1.9.1
