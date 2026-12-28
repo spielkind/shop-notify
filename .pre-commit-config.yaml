@@ -23,6 +23,8 @@ repos:
     rev: v1.52.2
     hooks:
       - id: typos
+        # Report only: the default --write-changes "corrects" German texts
+        args: [--force-exclude]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.6

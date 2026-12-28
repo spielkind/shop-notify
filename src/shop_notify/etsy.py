@@ -79,6 +79,8 @@ class EtsyClient:
     """Number of active listings Etsy reported in the last ``active_listings`` call."""
     listings_received: int = 0
     """Number of distinct listings actually returned in the last ``active_listings`` call."""
+    requests: int = 0
+    """Requests made so far, without retries."""
 
     @property
     def listings_complete(self) -> bool:
@@ -124,6 +126,7 @@ class EtsyClient:
 
     def _get(self, path: str, params: dict[str, str | int]) -> httpx.Response:
         log.debug("Etsy API: GET %s %s", path, params)
+        self.requests += 1
         attempt = 0
         while True:
             try:

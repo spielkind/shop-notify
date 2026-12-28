@@ -19,7 +19,8 @@ Schema version 6 (see ``docs/architecture.md`` for a diagram):
   ``delivery_groups`` its next digest slot, ``delivery_schedule`` the schedule it was
   computed from.
 - ``store_metadata``: key/value settings of the database; up to schema 5 the ``shop_id``
-  it belonged to, which the upgrade to schema 6 assigns to the existing rows.
+  it belonged to, which the upgrade to schema 6 assigns to the existing rows. Since
+  2.0.2 ``first_run:<shop_id>`` while the first run of a shop isn't finished.
 
 ``delivery_schedule`` and ``store_metadata`` were added in 1.9.1 without a version bump;
 they are created on start.
@@ -39,8 +40,8 @@ from types import TracebackType
 from typing import Any, Self
 
 from shop_notify.models import DEFAULT_EVENTS, EVENTS, Listing, ListingImage, Money, Notice
+from shop_notify.outbox import FIRST_RUN, Outbox
 from shop_notify.outbox import SCHEMA as OUTBOX_SCHEMA
-from shop_notify.outbox import Outbox
 from shop_notify.scheduling import Schedule
 from shop_notify.shops import Shop
 
@@ -573,6 +574,15 @@ class ListingStore:
         query = f"SELECT 1 FROM listings WHERE {scope} LIMIT 1"  # constant condition
         return self._db.execute(query, params).fetchone() is None
 
+    def first_run_unfinished(self, shop_id: int) -> bool:
+        """Whether the first run of the shop stored its listings, but was aborted then."""
+        query = "SELECT 1 FROM store_metadata WHERE key = ?"
+        return self._db.execute(query, (f"{FIRST_RUN}{shop_id}",)).fetchone() is not None
+
+    def finish_first_run(self, shop_id: int) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM store_metadata WHERE key = ?", (f"{FIRST_RUN}{shop_id}",))
+
     def unassigned(self, listing_ids: Collection[int]) -> bool:
         """Whether any of these listings is known without a shop (from before schema 6)."""
         placeholders = ",".join("?" * len(listing_ids))
@@ -589,6 +599,7 @@ class ListingStore:
         shop_id: int | None = None,
         complete: bool = True,
         forget_after: float = 86400,
+        first_run: bool = False,
     ) -> SyncResult:
         """Store the current listings of a shop, record what changed and queue notifications.
 
@@ -599,7 +610,8 @@ class ListingStore:
         missing or gone. The notifications are read with ``pending``.
 
         With ``shop_id``, only listings of that shop are marked as missing (those of other
-        shops are left alone), and the listings are recorded as the shop's.
+        shops are left alone), and the listings are recorded as the shop's. With
+        ``first_run`` its notifications wait until ``finish_first_run``.
         """
         now = int(time.time())
         # Listings can shift between pages while paginating; keep the first occurrence
@@ -617,6 +629,11 @@ class ListingStore:
             )
         }
         with self._db:
+            if first_run:
+                self._db.execute(
+                    "INSERT OR IGNORE INTO store_metadata VALUES (?, '1')",
+                    (f"{FIRST_RUN}{shop_id}",),
+                )
             for item in listings:
                 row = rows.get(item.listing_id)
                 if row is None:

@@ -116,6 +116,7 @@ def test_rate_limit_without_valid_retry_after_uses_backoff() -> None:
 
     assert [c.args[0] for c in sleep.call_args_list] == [1.0, 2.0]
     assert route.call_count == 3
+    assert client.requests == 1  # retries aren't counted
 
 
 @respx.mock

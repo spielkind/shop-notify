@@ -115,6 +115,12 @@ shops:
 only items of `mabgraves` that are neither reserved, gift cards nor custom orders and cost
 at most 150 are notified; other shops only need to pass the global filter.
 
+Every poll sends what is due for all shops (so that digests and summaries can combine
+them), and first checks the waiting notifications of each shop against that shop's current
+filters. Filters changed before a restart therefore also apply to notifications queued
+earlier, whichever shop is polled first. The `filtered` count of a poll has only the items
+of the polled shop; the others are logged and recorded as `filtered` events.
+
 Test them with the shop's filters included:
 
 ```sh
@@ -131,17 +137,20 @@ Etsy limits the requests **per API key** – the limit differs per app (5,000 pe
 new one) and is a sliding 24-hour window, see
 [Etsy's rate limits](https://developers.etsy.com/documentation/essentials/rate-limits).
 Shop Notify reads the limit from Etsy's response headers (`x-limit-per-day`; 5,000 until
-the first response) and estimates the requests of a round from the last poll of each shop:
-one per 100 active listings plus one for image and state lookups. The interval is then
+the first response) and estimates the requests of a round: one per 100 active listings of
+each shop (at least one), as of its last poll. Looking up images and the state of missing
+listings needs further requests, but only when something changed; if the last round made
+more requests than estimated, their number is used instead. The interval is then
 
 ```text
 interval = max(POLL_INTERVAL, requests per round × 86,400 s / (80 % of the daily limit))
 ```
 
-so the polls use at most 80 % of the quota. While less than 20 % of the quota is left
+so the polls use about 80 % of the quota at most; the rest is left for retries, lookups in
+a single round and other tools. While less than 20 % of the quota is left
 (the warning in the log), the interval is doubled. The interval is logged at startup and
-whenever it changes noticeably. Three shops of up to 100 listings need 6 requests per
-round, e.g. 1,728 per day at the default of 5 minutes – well within 5,000.
+whenever it changes noticeably. Three shops of up to 100 listings need 3 requests per
+round, i.e. 864 per day at the default of 5 minutes, plus the lookups – well within 5,000.
 
 The healthcheck allows for a longer interval: the poller writes the interval into the
 heartbeat file, and `shop-notify healthcheck` counts as healthy up to twice that interval
@@ -154,7 +163,8 @@ plus a minute after the last successful poll of any shop.
 - **Adding a shop:** its first poll only records the items it has, like the
   [first run](../README.md#first-run) of a new installation (unless
   `NOTIFY_EXISTING_ON_FIRST_RUN=true`). Adding a shop never floods the targets with
-  notifications.
+  notifications – also if that poll is aborted, e.g. by a restart: the shop's next poll is
+  its first run again, and polls of other shops don't send its items until then.
 - **Removing a shop:** it is no longer polled; its listings and history stay in the
   database (the `shops` table marks it inactive). Notifications of it that were still
   queued stay queued but aren't sent while it isn't configured – a warning at startup

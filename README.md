@@ -262,7 +262,7 @@ Your Etsy app is still *Pending Personal Approval*, or keystring and shared secr
 <details>
 <summary>I received the same item twice</summary>
 
-That's intended if the item was gone from the shop in between (sold, deactivated, renewed) – re-appeared items are reported again. It also happens if all notification targets failed: then the items are retried with the next poll.
+That's intended if the item was gone from the shop in between (sold, deactivated, renewed) – re-appeared items are reported again. It can also happen if Shop Notify was stopped just while sending. Failed notifications are retried, but not sent again to targets that accepted them.
 </details>
 
 <details>

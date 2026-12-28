@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from shop_notify.db import ListingStore
@@ -46,3 +46,16 @@ def deliver(store: ListingStore, listings: Sequence[Listing]) -> None:
     items = [queued[item.listing_id] for item in listings if item.listing_id in queued]
     for target in outbox.routes:
         outbox.acknowledge(target, items)
+
+
+def delivery(*results: bool) -> Callable[..., frozenset[int]]:
+    """A ``Notifier.deliver`` with these results, the last one for all further calls."""
+    remaining = list(results)
+
+    def deliver(
+        _target: str, listings: Sequence[Listing], *, summary: bool = False
+    ) -> frozenset[int]:
+        ok = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+        return frozenset(item.listing_id for item in listings if ok)
+
+    return deliver

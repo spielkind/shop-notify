@@ -226,12 +226,16 @@ def run(settings: Settings, *, once: bool = False) -> int:
             else:
                 systemd.ready(f"Watching {len(watched)} shops")
             interval = 0.0
+            made = client.requests
             while not stop.is_set():
+                last_round, made = client.requests - made, client.requests
                 previous, interval = (
                     interval,
                     poller.effective_interval(
                         settings.poll_interval,
-                        poller.requests_per_round(store, [shop.shop_id for shop in watched]),
+                        poller.requests_per_round(
+                            store, [shop.shop_id for shop in watched], last_round
+                        ),
                         client.quota,
                     ),
                 )
@@ -253,9 +257,9 @@ def run(settings: Settings, *, once: bool = False) -> int:
                         shop,
                         settings=settings,
                         target_shops=target_shops,
+                        shop_filters={other.shop_id: other.filters for other in watched},
                         systemd=systemd,
                         interval=interval,
-                        several=len(watched) > 1,
                     )
                     if not once:
                         # Spread the polls of the shops over the interval
@@ -277,12 +281,12 @@ def poll_shop(
     *,
     settings: Settings,
     target_shops: dict[str, frozenset[int] | None],
+    shop_filters: dict[int, Filters],
     systemd: SystemdNotifier,
     interval: float,
-    several: bool = False,
 ) -> bool:
     """Poll one shop; True if it succeeded."""
-    poll = f"Last poll {_now()}" + (f" of {shop.label}" if several else "")
+    poll = f"Last poll {_now()}" + (f" of {shop.label}" if len(shop_filters) > 1 else "")
     try:
         new = poller.run_once(
             client,
@@ -296,6 +300,7 @@ def poll_shop(
             target_shops=target_shops,
             shop_label=shop.label,
             interval=interval,
+            shop_filters=shop_filters,
         )
     except (EtsyError, NotificationError) as e:
         log.error("%s", e)
@@ -306,7 +311,10 @@ def poll_shop(
         systemd.status(f"{poll} failed with an unexpected error")
         return False
     # The effective interval lets the healthcheck allow for a longer one
-    settings.heartbeat_path.write_text(f"{interval:.0f}\n", encoding="utf-8")
+    try:
+        settings.heartbeat_path.write_text(f"{interval:.0f}\n", encoding="utf-8")
+    except OSError as e:
+        log.error("Could not write the heartbeat file: %s", e)
     systemd.status(f"{poll}: {new} new item(s){_quota_status(client)}")
     return True
 
