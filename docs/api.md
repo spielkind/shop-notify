@@ -99,7 +99,7 @@ The notifications waiting to be delivered, per delivery group – without the ta
 - `name` is the [digest group](notifications.md#quiet-hours-and-recipient-digests) (`immediate` for targets without one), `cadence` `immediate`, `daily` or `weekly`, `next_digest` its next digest slot.
 - `queued` counts the queued deliveries – one per listing and target – and `listings` the listings among them.
 - `failed`: deliveries that failed at least once and are retried, 1 minute after the first failure and then after twice as long each time, up to 1 hour; `last_failure` is the time of the latest failure. A newer notice for the same listing and target keeps the count and the delay; it ends with a successful delivery.
-- `held`: deliveries that wait for their shop – of a shop no longer watched, or (with several shops) of a listing of 1.x data not assigned to a shop yet; they aren't counted in `next_due`.
+- `held`: deliveries that wait for their shop – of a shop no longer watched or whose first run was aborted and isn't repeated yet, or (with several shops) of a listing of 1.x data not assigned to a shop yet; they aren't counted in `next_due`.
 - `next_due`: from when the earliest of the other deliveries is due, including the delay of a retry – it is sent with the next poll from then on (a time in the past: waiting for the next poll, or during quiet hours for their end); `null` if there is none.
 - `waiting` counts listings with a notification waiting but not queued for any target: no target configured (yet), or queued by the next poll.
 

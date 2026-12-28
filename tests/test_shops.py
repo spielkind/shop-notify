@@ -26,6 +26,7 @@ from shop_notify.notifications import (
     MessageRenderer,
     MultiNotifier,
 )
+from shop_notify.outbox import queue_summary
 from shop_notify.scheduling import Schedule
 from shop_notify.shops import (
     Shop,
@@ -848,6 +849,8 @@ def test_an_aborted_first_run_can_notify_the_existing_items(tmp_path: Path) -> N
         with patch.object(poller, "refresh_images", _abort), pytest.raises(RuntimeError):
             poller.run_once(client, store, notifier, 1, notify_existing=True)
         assert store.first_run_unfinished(1)
+        [group] = queue_summary(store._db)
+        assert (group.queued, group.held, group.next_due) == (2, 2, None)  # two targets
         assert poller.run_once(client, store, notifier, 1, notify_existing=True) == 1
         assert not store.first_run_unfinished(1)
         assert notifier.sent["all"] == [[1]]

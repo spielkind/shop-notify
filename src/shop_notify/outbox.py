@@ -54,6 +54,9 @@ HELD = """(
 # Key in ``store_metadata`` while the first run of a shop (its ID is appended) isn't
 # finished: its listings are queued, but it isn't settled yet that they are notified
 FIRST_RUN = "first_run:"
+FIRST_RUN_UNFINISHED = f"""EXISTS (
+    SELECT 1 FROM store_metadata m WHERE m.key = '{FIRST_RUN}' || l.shop_id
+)"""
 
 # A failed delivery is retried after a minute, then after twice as long each time
 RETRY_DELAY = 60
@@ -89,7 +92,8 @@ class GroupQueue:
     """Queued deliveries that failed at least once and are retried."""
     last_failure: datetime | None
     held: int
-    """Queued deliveries held: of shops no longer watched, or of listings without a shop."""
+    """Queued deliveries held: of shops no longer watched or whose first run isn't
+    finished, or of listings without a shop."""
     next_due: datetime | None
     """When the earliest of the other queued deliveries is due (sent with the next poll
     from then on); None if there is none."""
@@ -117,7 +121,8 @@ def queue_summary(db: sqlite3.Connection) -> list[GroupQueue]:
                       MIN(CASE WHEN NOT h.held
                           THEN MAX(o.queued, COALESCE(o.digest_slot, 0), {RETRY_AT}) END)
                FROM notification_outbox o JOIN (
-                   SELECT listing_id, {HELD.format(alias="l")} AS held FROM listings l
+                   SELECT listing_id, ({HELD.format(alias="l")} OR {FIRST_RUN_UNFINISHED}) AS held
+                   FROM listings l
                ) h USING (listing_id)
                WHERE o.group_name = ?""",  # constant expressions
             (group,),
@@ -399,9 +404,9 @@ class Outbox:
                LEFT JOIN shops s ON s.shop_id = l.shop_id
                WHERE (o.digest_slot IS NULL OR o.digest_slot <= ?) AND {RETRY_AT} <= ?
                  AND NOT {HELD.format(alias="l")}
-                 AND NOT EXISTS (SELECT 1 FROM store_metadata m WHERE m.key = ? || l.shop_id)
+                 AND NOT {FIRST_RUN_UNFINISHED}
                ORDER BY o.queued, o.listing_id""",  # constant conditions
-            (now, now, FIRST_RUN),
+            (now, now),
         ).fetchall():
             item = Listing.model_validate_json(data)
             item.event = Notice.model_validate_json(notice)
