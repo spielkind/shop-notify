@@ -45,7 +45,8 @@ def priced(
 
 
 def make_store(**kwargs: Any) -> ListingStore:
-    return ListingStore(":memory:", events=EventSettings(**({"enabled": ALL} | kwargs)))
+    settings: dict[str, Any] = {"enabled": ALL} | kwargs
+    return ListingStore(":memory:", events=EventSettings(**settings))
 
 
 @pytest.fixture
