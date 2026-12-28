@@ -52,17 +52,17 @@ QUOTA_WARNING_THRESHOLD = 0.2
 DEFAULT_DAILY_LIMIT = 5000
 # Share of the daily quota the polls may use, leaving room for retries and other tools
 QUOTA_SHARE = 0.8
-# Requests per poll besides the listing pages: image and state lookups
-EXTRA_REQUESTS_PER_POLL = 1
 
 
-def requests_per_round(store: ListingStore, shop_ids: Sequence[int]) -> int:
-    """Estimated Etsy requests to poll every shop once, from their last listing counts."""
+def requests_per_round(store: ListingStore, shop_ids: Sequence[int], last_round: int = 0) -> int:
+    """Estimated Etsy requests to poll every shop once.
+
+    The pages of their last listing counts, or the requests of the ``last_round`` if it
+    needed more: image and state lookups are rare, but may go on for many rounds.
+    """
     counts = store.last_listing_counts()
-    return sum(
-        max(1, math.ceil(counts.get(shop_id, 0) / PAGE_SIZE)) + EXTRA_REQUESTS_PER_POLL
-        for shop_id in shop_ids
-    )
+    pages = sum(max(1, math.ceil(counts.get(shop_id, 0) / PAGE_SIZE)) for shop_id in shop_ids)
+    return max(pages, last_round)
 
 
 def effective_interval(poll_interval: float, requests: int, quota: Quota | None) -> float:
@@ -213,6 +213,23 @@ def select_to_notify(
     return pending + passing
 
 
+def filter_other_shops(
+    store: ListingStore, shop_filters: Mapping[int, Filters], shop_id: int
+) -> None:
+    """Filter the waiting listings of the shops not polled now, as they are delivered too.
+
+    They were filtered in the poll that queued them, unless it was aborted or the
+    filters were changed since.
+    """
+    for other, filters in shop_filters.items():
+        if other == shop_id:
+            continue
+        _, filtered = split_listings(filters, store.pending(shop_id=other))
+        store.mark_as_filtered(filtered)
+        for item, reason in filtered:
+            log.info("Filtered (%s): %s (%s)", reason, item.title, item.url)
+
+
 def run_once(
     client: EtsyClient,
     store: ListingStore,
@@ -226,6 +243,7 @@ def run_once(
     target_shops: Mapping[str, frozenset[int] | None] | None = None,
     shop_label: str | None = None,
     interval: float | None = None,
+    shop_filters: Mapping[int, Filters] | None = None,
 ) -> int:
     """Poll the shop ``shop_id`` once and send the queued notifications.
 
@@ -237,37 +255,52 @@ def run_once(
     they are in the shop, so they are notified once they pass (e.g. after a title
     change). Every poll is recorded, including failed ones. ``target_shops`` limits the
     shops a delivery target receives (see ``Outbox``). ``interval``, the effective poll
-    interval, is recorded with the poll (for the API).
+    interval, is recorded with the poll (for the API). ``shop_filters`` are the filters
+    of all watched shops, for the queued items of the others.
     """
     store.configure_delivery(notifier.routes, schedule or Schedule(), target_shops)
     label = shop_label or f"shop {shop_id}"
+    forget_after = forget_after_hours * 3600
+    result: SyncResult | None = None
+
+    def record(error: str | None = None) -> None:
+        # Etsy's counts only if the listings were stored: a poll with them is successful
+        store.record_poll(
+            reported=client.listings_reported if result else None,
+            received=client.listings_received if result else None,
+            complete=client.listings_complete if result else None,
+            result=result,
+            error=error,
+            shop_id=shop_id,
+            interval=interval,
+            quota=_quota(client),
+        )
+        if result:
+            store.forget_unassigned(forget_after)
+
     try:
         listings = list(client.active_listings(shop_id))
-    except EtsyError as e:
-        store.record_poll(error=str(e), shop_id=shop_id, interval=interval, quota=_quota(client))
-        raise
-    log.debug("Fetched %d active listings from %s", len(listings), label)
-    check_quota(client)
+        log.debug("Fetched %d active listings from %s", len(listings), label)
+        check_quota(client)
 
-    forget_after = forget_after_hours * 3600
-    # Listings of an earlier version without a shop are known: not a first run then
-    first_run = store.is_empty(shop_id) and not store.unassigned(
-        [item.listing_id for item in listings]
-    )
-    result = store.sync(
-        listings,
-        shop_id=shop_id,
-        complete=listings_complete(client, store, forget_after, shop_id),
-        forget_after=forget_after,
-    )
-    look_up_states(client, store, result, shop_id)
-    refresh_images(client, store, shop_id)
-    for item in result.gone:
-        log.info("No longer in the shop: %s (%s), %s", item.title, item.url, label)
-    pending = select_to_notify(store, result, listings, filters, shop_id)
+        # Listings of an earlier version without a shop are known: not a first run then
+        first_run = store.first_run_unfinished(shop_id) or (
+            store.is_empty(shop_id) and not store.unassigned([item.listing_id for item in listings])
+        )
+        result = store.sync(
+            listings,
+            shop_id=shop_id,
+            complete=listings_complete(client, store, forget_after, shop_id),
+            forget_after=forget_after,
+            first_run=first_run,
+        )
+        look_up_states(client, store, result, shop_id)
+        refresh_images(client, store, shop_id)
+        for item in result.gone:
+            log.info("No longer in the shop: %s (%s), %s", item.title, item.url, label)
+        pending = select_to_notify(store, result, listings, filters, shop_id)
+        filter_other_shops(store, shop_filters or {}, shop_id)
 
-    error = None
-    try:
         if pending and first_run and not notify_existing:
             if not store.outbox.schedule.quiet(time.time()):
                 notifier.notify(pending, initial=True)
@@ -278,23 +311,21 @@ def run_once(
                 len(pending),
                 label,
             )
-            return 0
-        return deliver_outbox(store, notifier, pending)
-    except NotificationError as e:
-        error = str(e)
+            store.finish_first_run(shop_id)
+            sent = 0
+        else:
+            store.finish_first_run(shop_id)
+            sent = deliver_outbox(store, notifier, pending)
+    except Exception as e:
+        # The message of an unexpected error may contain a notification URL
+        expected = isinstance(e, (EtsyError, NotificationError))
+        try:
+            record(str(e) if expected else f"Unexpected error ({type(e).__name__}), see the log")
+        except Exception:
+            log.exception("Could not record the failed poll of %s", label)
         raise
-    finally:
-        store.record_poll(
-            reported=client.listings_reported,
-            received=client.listings_received,
-            complete=client.listings_complete,
-            result=result,
-            error=error,
-            shop_id=shop_id,
-            interval=interval,
-            quota=_quota(client),
-        )
-        store.forget_unassigned(forget_after)
+    record()
+    return sent
 
 
 def _quota(client: EtsyClient) -> tuple[int, int] | None:
@@ -307,7 +338,7 @@ def deliver_outbox(
     notifier: Notifier,
     pending: Sequence[Listing],
 ) -> int:
-    """Queue ``pending`` per target and send what is due; failed targets stay queued."""
+    """Queue ``pending`` per target and send what is due; failed deliveries stay queued."""
     outbox = store.outbox
     store.queue_refiltered(pending)
     now = time.time()
@@ -319,14 +350,19 @@ def deliver_outbox(
         summary = outbox.routes[target] in outbox.schedule.groups or outbox.quiet_deferred(
             target, items
         )
-        if notifier.deliver(target, add_images(store, items), summary=summary):
-            outbox.acknowledge(target, items)
-            for item in items:
-                if item.listing_id not in sent:
-                    log.info("%s", describe_notice(item))
-                sent.add(item.listing_id)
-        else:
+        try:
+            delivered = notifier.deliver(target, add_images(store, items), summary=summary)
+        except Exception:
             outbox.failed(target, items)
+            raise
+        done = [item for item in items if item.listing_id in delivered]
+        outbox.acknowledge(target, done)
+        for item in done:
+            if item.listing_id not in sent:
+                log.info("%s", describe_notice(item))
+            sent.add(item.listing_id)
+        if len(done) < len(items):
+            outbox.failed(target, [item for item in items if item.listing_id not in delivered])
             failed += 1
     if not pending and not batches:
         log.info("No new items this time")

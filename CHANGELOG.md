@@ -8,6 +8,33 @@ notation (e.g. `1.0.0rc1` for `1.0.0-rc.1`).
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-28
+
+### Fixed
+- One message per item: if a service rejected one of them, all items were sent again with
+  every poll. Now only the rejected ones are retried
+- A first run that was aborted (e.g. by a restart) before its items were recorded notified
+  all of them with the next poll, or with the poll of another shop. It is now repeated as
+  a first run
+- With several shops, notifications queued before a restart with changed filters could be
+  sent unfiltered by the poll of another shop
+- A heartbeat file that can't be written (e.g. disk full) no longer ends the poller
+- Polls that failed with an unexpected error are recorded as failed; those before the
+  delivery were missing from the poll history
+
+### Changed
+- Failed deliveries are retried after 1 minute, then after twice as long each time, up to
+  1 hour, instead of with every poll; new items for the same target don't wait. A poll
+  with nothing to try because of this counts as successful, `/api/queue` still shows the
+  failure, and its `next_due` includes the delay
+- The automatic poll interval counts image and state lookups only as far as the last round
+  needed them, instead of one per shop and poll: up to half as long with many small shops
+
+### Internal
+- Web UI: the `minimatch` override is gone, eslint and typescript-eslint need version 11
+  themselves
+- pre-commit: `typos` only reports, it no longer changes files
+
 ## [2.0.1] - 2026-12-18
 
 ### Security
@@ -506,7 +533,8 @@ until it has been verified against the real Etsy API with an approved key.
 
 Original version for the Etsy API v2 (never tagged).
 
-[Unreleased]: https://github.com/spielkind/shop-notify/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/spielkind/shop-notify/compare/v2.0.2...HEAD
+[2.0.2]: https://github.com/spielkind/shop-notify/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/spielkind/shop-notify/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/spielkind/shop-notify/compare/v1.10.0...v2.0.0
 [1.10.0]: https://github.com/spielkind/shop-notify/compare/v1.9.1...v1.10.0

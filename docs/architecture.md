@@ -47,8 +47,8 @@ The web UI is a separate [SvelteKit](https://svelte.dev/docs/kit) app in [`ui/`]
 At startup the configured shops are resolved (names to IDs) and registered in the `shops`
 table (configured ones active, others inactive). Each round polls every active shop once,
 spread evenly over the effective interval: `POLL_INTERVAL`, or longer if the estimated
-requests of a round (one per 100 listings plus one per shop, from each shop's last poll)
-would use more than 80 % of the daily limit Etsy reports (`x-limit-per-day`), doubled
+requests of a round (one per 100 listings, from each shop's last poll, or as many as the
+last round made, if more) would use more than 80 % of the daily limit Etsy reports (`x-limit-per-day`), doubled
 while the quota left is low (see [multiple-shops.md](multiple-shops.md#requests-and-the-poll-interval)).
 A poll of a shop:
 
@@ -59,7 +59,8 @@ A poll of a shop:
    and quantity, and queues a notification for the enabled [events](events.md): new,
    back, restocked, price drop or rise, low stock. The outbox (`notification_outbox`)
    is the only delivery queue: one row per listing and target, kept until that target
-   accepted it, so failed ones are retried. `listings.pending` holds the most important
+   accepted it, so failed ones are retried (with a growing delay, from `attempts` and
+   `failed`). `listings.pending` holds the most important
    waiting notice per listing for the filters and the API.
    - A listing that is missing from a complete response is marked as
      *missing*; if it comes back before `FORGET_AFTER_HOURS` (24 h) nothing is sent.
@@ -77,19 +78,26 @@ A poll of a shop:
    few polls.
 4. The listings to notify pass through the [filters](filters.md). Those that don't
    are marked as *filtered*; while they are in the shop they are checked again on
-   every poll and notified once they pass (e.g. after a title change).
+   every poll and notified once they pass (e.g. after a title change). The notifications
+   still waiting for the other watched shops are checked against those shops' filters as
+   well, as step 5 delivers them too.
 5. On the first run of a shop (none of its listings known) the new listings are only recorded and printed to
-   the console. Otherwise the notification is rendered with the stored images and sent
+   the console. The first run is marked in `store_metadata` in the transaction that stores
+   the listings, until it is finished: if it is aborted, the next poll of the shop repeats
+   it, and polls of other shops leave its queue alone. Otherwise the notification is rendered with the stored images and sent
    to eligible targets – untagged ones and those whose tags the shop names in `notify`.
    The durable outbox applies quiet hours and recipient digest
    slots (see [notifications.md](notifications.md)). Without any target (e.g.
    `NOTIFY_CONSOLE=false` and no URLs) nothing is delivered: the notifications stay
-   queued (and are logged) until a target is configured. Each successful target is
-   acknowledged separately; only failed targets retry on the next eligible poll.
+   queued (and are logged) until a target is configured. Each target reports which
+   listings it accepted; these are acknowledged, and only the others are retried, 1 minute
+   after the first failure, then doubling up to 1 hour. A poll without anything to try
+   because of these delays is successful.
    Never-delivered new listings that are gone/sold out are discarded. Delivery is
    not exactly once: a crash between sending and acknowledgement can duplicate it.
    Each delivery sends everything due, whichever shop it belongs to.
-6. The poll is recorded with its shop (counts, completeness, changes, errors), the
+6. The poll is recorded with its shop (counts, completeness, changes, errors – for
+   unexpected ones only their type, the details are in the log), the
    heartbeat file is updated with the effective interval (`healthcheck`) and, under
    systemd, the watchdog is notified. The process waits for the next shop's turn.
 
@@ -228,7 +236,8 @@ fanout marker in `delivery_metadata`. Since 1.9 the outbox is the only delivery 
 waiting without any outbox row (polled while no target was configured) are queued as soon
 as a target exists. 1.9.1 added, without a version bump, `delivery_schedule` (the schedule
 each group's digest slot was computed from, so that changes reschedule it) and
-`store_metadata` (the `shop_id` the database belongs to); both are created on start.
+`store_metadata` (the `shop_id` the database belongs to; since 2.0.2 also
+`first_run:<shop_id>` while the first run of a shop is unfinished); both are created on start.
 Version 6 (Shop Notify 2.0) added the `shops` table and `shop_id` in `listings` and
 `polls`; the existing rows get the shop of `store_metadata` (if it is missing, they are
 assigned to the only configured shop at startup, or with several shops to the shop that

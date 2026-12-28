@@ -51,8 +51,13 @@ class Notifier(Protocol):
         """The Apprise tags of each delivery target of ``routes``."""
         ...
 
-    def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
-        """Send ``listings`` to one target of ``routes``; False if it failed."""
+    def deliver(
+        self, target: str, listings: Sequence[Listing], *, summary: bool = False
+    ) -> frozenset[int]:
+        """Send ``listings`` to one target of ``routes``.
+
+        Returns the IDs of the delivered ones; a message with several is all or none.
+        """
         ...
 
 
@@ -72,6 +77,8 @@ class Delivery:
 
     target: str
     ok: bool
+    delivered: frozenset[int] = frozenset()
+    """The listings that were delivered, also if others failed (one message per item)."""
 
 
 @dataclass(frozen=True)
@@ -92,6 +99,7 @@ class ItemMessage:
     subject: str
     text: str
     image_url: str | None
+    listing_id: int
 
 
 @dataclass(frozen=True)
@@ -389,6 +397,7 @@ class MessageRenderer:
                 .render(context, item=item, shop_name=shop_of[item.listing_id])
                 .strip(),
                 image_url=item.image_url,
+                listing_id=item.listing_id,
             )
             for item in listings
         )
@@ -444,9 +453,11 @@ class ConsoleNotifier:
     def tags(self) -> dict[str, frozenset[str]]:
         return {target: frozenset() for target in self.routes}
 
-    def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
+    def deliver(
+        self, target: str, listings: Sequence[Listing], *, summary: bool = False
+    ) -> frozenset[int]:
         self.notify(listings)
-        return True
+        return frozenset(item.listing_id for item in listings)
 
     def send(self, message: Message) -> list[Delivery]:
         print(f"{message.subject}\n\n{message.text}\n")
@@ -481,7 +492,9 @@ class MultiNotifier:
             target: tags for notifier in self._notifiers for target, tags in notifier.tags.items()
         }
 
-    def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
+    def deliver(
+        self, target: str, listings: Sequence[Listing], *, summary: bool = False
+    ) -> frozenset[int]:
         for notifier in self._notifiers:
             if target in notifier.routes:
                 return notifier.deliver(target, listings, summary=summary)
@@ -564,8 +577,11 @@ class AppriseNotifier:
     def tags(self) -> dict[str, frozenset[str]]:
         return {target.key: target.tags for target in self._targets}
 
-    def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
-        return self._send(self._renderer.render(listings), target=target, summary=summary)[0].ok
+    def deliver(
+        self, target: str, listings: Sequence[Listing], *, summary: bool = False
+    ) -> frozenset[int]:
+        message = self._renderer.render(listings)
+        return self._send(message, target=target, summary=summary)[0].delivered
 
     def send(self, message: Message) -> list[Delivery]:
         """Send a rendered message to every target and report the result per target."""
@@ -589,11 +605,12 @@ class AppriseNotifier:
         if target.html:
             ok = self._notify(target, message.subject, message.html, html=True)
         elif target.attachments and per_item:
-            results = [
-                self._notify(target, item.subject, item.text, attach=images.get(item.image_url))
+            delivered = frozenset(
+                item.listing_id
                 for item in message.items
-            ]
-            ok = all(results)
+                if self._notify(target, item.subject, item.text, attach=images.get(item.image_url))
+            )
+            return Delivery(target.name, len(delivered) == len(message.items), delivered)
         else:
             attach = None
             if target.attachments and self._images and self._images_in_summary:
@@ -601,7 +618,8 @@ class AppriseNotifier:
                     [item.image_url for item in message.items], MAX_SUMMARY_IMAGES
                 )
             ok = self._notify(target, message.subject, message.text, attach=attach)
-        return Delivery(target.name, ok=ok)
+        delivered = frozenset(item.listing_id for item in message.items if ok)
+        return Delivery(target.name, ok, delivered)
 
     @staticmethod
     def _notify(

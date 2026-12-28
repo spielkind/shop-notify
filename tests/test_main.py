@@ -88,9 +88,11 @@ class RecordingNotifier:
     def tags(self) -> dict[str, frozenset[str]]:
         return {"recording": frozenset()}
 
-    def deliver(self, target: str, listings: Sequence[Listing], *, summary: bool = False) -> bool:
+    def deliver(
+        self, target: str, listings: Sequence[Listing], *, summary: bool = False
+    ) -> frozenset[int]:
         self.notify(listings)
-        return True
+        return frozenset(item.listing_id for item in listings)
 
 
 def test_build_notifier_console() -> None:
@@ -249,7 +251,7 @@ def test_run_once_does_not_log_items_if_notification_fails(
     store = ListingStore(":memory:")
     notifier = MagicMock()
     notifier.routes = {"target": ""}
-    notifier.deliver.return_value = False
+    notifier.deliver.return_value = frozenset()
 
     with pytest.raises(NotificationError):
         poller.run_once(client, store, notifier, 42, notify_existing=True)
@@ -370,7 +372,7 @@ def test_run_once_records_failed_polls() -> None:
     client.active_listings.return_value = [make_listing(1)]
     notifier = MagicMock()
     notifier.routes = {"target": ""}
-    notifier.deliver.return_value = False
+    notifier.deliver.return_value = frozenset()
     with pytest.raises(NotificationError):
         poller.run_once(client, store, notifier, 42, notify_existing=True)
 
@@ -383,14 +385,12 @@ def test_run_once_records_failed_polls() -> None:
         (None, 5000, 4000),
     ]
     # the failed delivery is counted, for the API
-    with (
-        patch("shop_notify.outbox.time.time", return_value=1234.5),
-        pytest.raises(NotificationError),
-    ):
+    later = time.time() + 60
+    with _at(later), pytest.raises(NotificationError):
         poller.run_once(client, store, notifier, 42)
     assert store._db.execute(
         "SELECT listing_id, attempts, failed FROM notification_outbox"
-    ).fetchall() == [(1, 2, 1234.5)]
+    ).fetchall() == [(1, 2, later)]
     store.close()
 
 
@@ -429,6 +429,7 @@ def test_run_passes_settings_to_each_poll(
 
     [kwargs] = calls
     filters = kwargs.pop("filters")
+    assert kwargs.pop("shop_filters") == {42: filters}
     assert kwargs.pop("schedule") == Schedule()
     assert kwargs == {
         "notify_existing": True,
@@ -1164,6 +1165,7 @@ def test_run_polls_every_shop_spread_over_the_interval(
         client: EtsyClient, _store: object, _n: object, shop_id: int, **_: object
     ) -> int:
         polled.append(shop_id)
+        client.requests += 2  # the listings and the images
         if shop_id == 43:
             client.quota = next(rounds)
         return 0
@@ -1286,3 +1288,98 @@ def test_once_only_with_run(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         cli.main(["healthcheck", "--once"])
     assert "--once can only be used with run" in capsys.readouterr().err
+
+
+# --- errors during a poll --------------------------------------------------------------
+
+
+def _boom(*_args: object, **_kwargs: object) -> Any:
+    raise RuntimeError("tgram://secret-token")
+
+
+@pytest.mark.parametrize(
+    ("where", "name", "stored"),
+    [
+        ("store", "sync", False),
+        ("client", "listing_images", True),
+        ("store", "pending", True),
+        ("notifier", "deliver", True),
+    ],
+)
+def test_unexpected_errors_are_recorded_and_raised(where: str, name: str, stored: bool) -> None:
+    client = _client()
+    client.active_listings.return_value = [make_listing(1)]
+    client.listings_reported = client.listings_received = 1
+    store = ListingStore(":memory:")
+    notifier = RecordingNotifier()
+    broken = {"store": store, "client": client, "notifier": notifier}[where]
+
+    with patch.object(broken, name, _boom), pytest.raises(RuntimeError):
+        poller.run_once(client, store, notifier, 42, notify_existing=True)
+
+    [poll] = store.polls()
+    assert poll.error == "Unexpected error (RuntimeError), see the log"  # no credentials
+    # Etsy's counts only if the listings were stored: missing ones may be forgotten then
+    assert (poll.reported, poll.complete) == ((1, True) if stored else (None, None))
+    assert poll.new == int(stored)
+    store.close()
+
+
+@pytest.mark.parametrize("error", [EtsyError("Etsy is down"), RuntimeError("boom")])
+def test_a_failure_to_record_doesnt_hide_the_error(
+    error: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = _client()
+    client.active_listings.side_effect = error
+    store = ListingStore(":memory:")
+
+    with patch.object(store, "record_poll", _boom), pytest.raises(type(error), match=str(error)):
+        poller.run_once(client, store, RecordingNotifier(), 42)
+
+    assert "Could not record the failed poll of shop 42" in caplog.text
+    store.close()
+
+
+def test_an_unexpected_error_in_a_delivery_delays_its_retry() -> None:
+    client = _client()
+    client.active_listings.return_value = [make_listing(1)]
+    store = ListingStore(":memory:")
+    notifier = RecordingNotifier()
+    with patch.object(notifier, "deliver", _boom), pytest.raises(RuntimeError):
+        poller.run_once(client, store, notifier, 42, notify_existing=True)
+
+    assert poller.run_once(client, store, notifier, 42) == 0
+    with _at(time.time() + 60):
+        assert poller.run_once(client, store, notifier, 42) == 1
+    store.close()
+
+
+@pytest.mark.usefixtures("restore_signals", "restore_logging")
+def test_a_failing_heartbeat_doesnt_end_the_poller(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for key, value in {
+        "ETSY_API_KEY": "key",
+        "ETSY_SHARED_SECRET": "secret",
+        "ETSY_SHOP_ID": "42",
+        "DB_PATH": str(tmp_path / "test.db"),
+        "LOG_FILE": str(tmp_path / "log"),
+        "HEARTBEAT_FILE": str(tmp_path / "missing" / "hb"),
+    }.items():
+        monkeypatch.setenv(key, value)
+    polls: list[int] = []
+
+    def fake_run_once(*_args: object, **_kwargs: object) -> int:
+        polls.append(1)
+        if len(polls) == 2:
+            signal.raise_signal(signal.SIGTERM)
+        return 0
+
+    with (
+        patch.object(poller, "run_once", fake_run_once),
+        patch.object(cli, "wait_for_next_poll"),
+    ):
+        cli.main([])
+
+    assert len(polls) == 2
+    assert (tmp_path / "log").read_text().count("Could not write the heartbeat file") == 2

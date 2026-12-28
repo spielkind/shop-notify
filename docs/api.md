@@ -44,7 +44,7 @@ All responses are JSON. Times are UTC in ISO 8601 (`2026-10-26T11:54:15Z`); a `s
 Whether the database can be read, the last poll of the watched shops and the state of each of them:
 
 ```json
-{"status": "ok", "version": "2.0.1", "schema_version": 6,
+{"status": "ok", "version": "2.0.2", "schema_version": 6,
  "last_poll": {"id": 4711, "time": "2026-10-26T11:54:15Z", "reported": 124, "received": 124,
                "complete": true, "new": 0, "back": 0, "missing": 0, "gone": 0, "filtered": 0,
                "restocked": 0, "sold_out": 0, "error": null,
@@ -59,7 +59,7 @@ Whether the database can be read, the last poll of the watched shops and the sta
 ```
 
 - `interval` is the effective poll interval in seconds (at least `POLL_INTERVAL`, longer to stay within Etsy's request limit, see [several shops](multiple-shops.md#requests-and-the-poll-interval)) and `quota` Etsy's daily request limit and what was left of it – both as recorded with the last poll, `null` for polls of versions before 2.0 (or if Etsy didn't report the quota).
-- `shops` has the watched shops: the time of their last poll, of their last successful one (Etsy returned the listings; a failed notification doesn't count as failure here), the `error` of the last poll if it failed, and the interval recorded with it. `stale` is `true` if there was no successful poll for more than twice that interval plus a minute – the same allowance as the poller's healthcheck – and `null` if it can't be told yet (the shop wasn't polled since 2.0). The API computes it from the polls in the database, as it can't rely on seeing the poller's heartbeat file.
+- `shops` has the watched shops: the time of their last poll, of their last successful one (Etsy returned the listings and they were stored; a failure after that, e.g. of a notification, doesn't count here), the `error` of the last poll if it failed, and the interval recorded with it. `stale` is `true` if there was no successful poll for more than twice that interval plus a minute – the same allowance as the poller's healthcheck – and `null` if it can't be told yet (the shop wasn't polled since 2.0). The API computes it from the polls in the database, as it can't rely on seeing the poller's heartbeat file.
 
 `503` with `"status": "unavailable"` (`last_poll`, `interval` and `quota` `null`, `shops` empty) and the reason in `error` if the database doesn't exist yet or has a schema version this version can't read.
 
@@ -98,9 +98,9 @@ The notifications waiting to be delivered, per delivery group – without the ta
 
 - `name` is the [digest group](notifications.md#quiet-hours-and-recipient-digests) (`immediate` for targets without one), `cadence` `immediate`, `daily` or `weekly`, `next_digest` its next digest slot.
 - `queued` counts the queued deliveries – one per listing and target – and `listings` the listings among them.
-- `failed`: deliveries that failed at least once and are retried with every poll; `last_failure` is the time of the latest failure. A newer notice for the same listing and target keeps the count; it ends with a successful delivery.
-- `held`: deliveries that wait for their shop – of a shop no longer watched, or (with several shops) of a listing of 1.x data not assigned to a shop yet; they aren't counted in `next_due`.
-- `next_due`: from when the earliest of the other deliveries is due – it is sent with the next poll from then on (a time in the past: waiting for the next poll, or during quiet hours for their end); `null` if there is none.
+- `failed`: deliveries that failed at least once and are retried, 1 minute after the first failure and then after twice as long each time, up to 1 hour; `last_failure` is the time of the latest failure. A newer notice for the same listing and target keeps the count and the delay; it ends with a successful delivery.
+- `held`: deliveries that wait for their shop – of a shop no longer watched or whose first run was aborted and isn't repeated yet, or (with several shops) of a listing of 1.x data not assigned to a shop yet; they aren't counted in `next_due`.
+- `next_due`: from when the earliest of the other deliveries is due, including the delay of a retry – it is sent with the next poll from then on (a time in the past: waiting for the next poll, or during quiet hours for their end); `null` if there is none.
 - `waiting` counts listings with a notification waiting but not queued for any target: no target configured (yet), or queued by the next poll.
 
 ### `GET /api/polls`

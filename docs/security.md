@@ -60,7 +60,8 @@ Users should be aware of these limits:
   account still applies). The limit is kept in memory and starts afresh when the UI
   restarts.
 - **Availability depends on Etsy.** If the API is unavailable or the quota is used up,
-  notifications are delayed; a failed delivery is retried with the next poll.
+  notifications are delayed; a failed delivery is retried after a growing
+  delay of up to an hour.
 - **No protection against a compromised Etsy API, notification service or Python
   package index** beyond TLS and the pinned, hash-checked dependencies.
 

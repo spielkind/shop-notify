@@ -19,7 +19,8 @@ For a single target, `NOTIFY_URLS` is enough, e.g. `NOTIFY_URLS="ntfys://ntfy.sh
 
 - **E-mail** gets one HTML message with all new items and their pictures. **Push and chat services** that support attachments (ntfy, Telegram, Signal, Pushover, …) get **one message per item with its picture** – up to `NOTIFY_IMAGES_MAX` items per poll, above that one summary message. Set `NOTIFY_IMAGES_IN_SUMMARY=true` to attach the pictures to the summary as well; for Telegram add `?album=yes` to the URL to get them as one album (ntfy shows only the first picture).
 - The configuration is checked at startup; credentials are masked in the log.
-- Deliveries are stored per target. Failed targets retry on the next eligible poll; successful targets are not retried just because another target failed. A partial failure is recorded as a poll error.
+- Deliveries are stored per item and target, and only what failed is retried: neither targets that succeeded nor, with one message per item, the items a target already accepted. An e-mail or summary is delivered with all its items or not at all. A failure is recorded as a poll error.
+- **Retries wait longer each time:** 1 minute after the first failure, then 2, 4, 8, … minutes, at most 1 hour – they are sent with the first poll after that. New items for the same target don't wait; they are tried with the next poll, in a message of their own. A poll that has nothing to try because everything is waiting for its retry counts as successful (also for the healthcheck); the failed deliveries stay visible in the [API](api.md#get-apiqueue) and the web UI.
 - `notify.yml` and `.env` contain passwords – both are ignored by git and never copied into the Docker image.
 
 ## Quiet hours and recipient digests
@@ -62,8 +63,9 @@ urls:
 - Slots and pending deliveries survive restarts. A new group starts at its next
   scheduled slot; empty digests are not sent. Downtime produces one current
   summary, not one message for every missed day/week. When a group becomes a digest group, its queued deliveries (also failed ones
-  waiting for a retry) wait for its next digest; when it stops being one, they are due at once. Failed digest targets retry
-  on subsequent eligible polls without waiting another day/week. New arrivals
+  waiting for a retry) wait for its next digest; when it stops being one, they are due at once (failed ones after
+  their retry delay). Failed digests are retried after the same delays as other deliveries,
+  without waiting another day/week. New arrivals
   after that digest attempt belong to the next slot, not extra summaries for
   targets that already succeeded.
 - Digests and batches held by quiet hours always use summary mode, even below
@@ -97,8 +99,8 @@ urls:
   Restart the poller after configuration changes. Pending slots are retained for
   existing groups, so cadence/time changes take effect after their current slot.
 - This is **not exactly-once delivery**: a crash after a service accepts a message
-  but before SQLite records success may cause a duplicate. A per-item batch that
-  partly fails may also repeat items for that failed target. No credentials are
+  but before SQLite records success may cause a duplicate (with one message per item, of
+  the items sent to that target in this poll). No credentials are
   stored in the outbox; target identities are hashes.
 
 ## Testing notifications

@@ -5,6 +5,7 @@ import logging
 import sqlite3
 import time
 from contextlib import closing
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from shop_notify.notifications import (
     MessageRenderer,
     MultiNotifier,
 )
+from shop_notify.outbox import queue_summary
 from shop_notify.scheduling import Schedule
 from shop_notify.shops import (
     Shop,
@@ -72,9 +74,9 @@ class Recorder:
     def notify(self, listings: Any, *, initial: bool = False) -> None:
         self.initial.append([item.listing_id for item in listings])
 
-    def deliver(self, target: str, listings: Any, *, summary: bool = False) -> bool:
+    def deliver(self, target: str, listings: Any, *, summary: bool = False) -> frozenset[int]:
         self.sent[target].append([item.listing_id for item in listings])
-        return True
+        return frozenset(item.listing_id for item in listings)
 
 
 # -- configuration --------------------------------------------------------------
@@ -312,7 +314,10 @@ def test_polls_per_shop(tmp_path: Path) -> None:
         assert store.incomplete_since(2) is None
         assert set(store.poll_shops().values()) == {1, 2}
         assert store.shops()[0].last_poll is not None
-        assert poller.requests_per_round(store, [1, 2, 3]) == 3 + 1 + 1 + 1 + 1 + 1
+        assert poller.requests_per_round(store, [1, 2, 3]) == 3 + 1 + 1
+        # Lookups count as far as the last round needed them
+        assert poller.requests_per_round(store, [1, 2, 3], last_round=4) == 5
+        assert poller.requests_per_round(store, [1, 2, 3], last_round=7) == 7
 
 
 def test_effective_interval() -> None:
@@ -798,3 +803,107 @@ def test_listings_without_a_shop_in_none_of_the_shops_are_gone(
     with ListingStore(path) as store:
         store.register_shops([Shop(1), Shop(2)])
     assert "don't belong to a shop yet" not in caplog.text
+
+
+# -- aborted first runs and changed filters ----------------------------------------
+
+
+def _abort(*_args: object, **_kwargs: object) -> None:
+    raise RuntimeError("aborted")
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_an_aborted_first_run_is_repeated(tmp_path: Path, restart: bool) -> None:
+    path = tmp_path / "test.db"
+    listings = {1: [make_listing(i) for i in range(1, 31)], 2: [make_listing(50)]}
+    client = _client(listings)
+    notifier = Recorder()
+    store = ListingStore(path)
+    store.register_shops([Shop(1), Shop(2)])
+    assert poller.run_once(client, store, notifier, 2) == 0
+    with patch.object(poller, "refresh_images", _abort), pytest.raises(RuntimeError):
+        poller.run_once(client, store, notifier, 1)
+    if restart:
+        store.close()
+        store = ListingStore(path)
+        store.register_shops([Shop(1), Shop(2)])
+
+    # Another shop's poll doesn't deliver them either
+    listings[2].append(make_listing(51))
+    assert poller.run_once(client, store, notifier, 2) == 1
+    assert notifier.sent["all"] == [[51]]
+
+    assert poller.run_once(client, store, notifier, 1) == 0
+    assert notifier.initial[-1] == list(range(1, 31))
+    assert store.pending() == []
+    listings[1].append(make_listing(31))
+    assert poller.run_once(client, store, notifier, 1) == 1
+    assert notifier.sent["all"] == [[51], [31]]
+    store.close()
+
+
+def test_an_aborted_first_run_can_notify_the_existing_items(tmp_path: Path) -> None:
+    client = _client({1: [make_listing(1)]})
+    notifier = Recorder()
+    with ListingStore(tmp_path / "test.db") as store:
+        with patch.object(poller, "refresh_images", _abort), pytest.raises(RuntimeError):
+            poller.run_once(client, store, notifier, 1, notify_existing=True)
+        assert store.first_run_unfinished(1)
+        [group] = queue_summary(store._db)
+        assert (group.queued, group.held, group.next_due) == (2, 2, None)  # two targets
+        assert poller.run_once(client, store, notifier, 1, notify_existing=True) == 1
+        assert not store.first_run_unfinished(1)
+        assert notifier.sent["all"] == [[1]]
+
+
+def test_a_first_run_without_items_to_record_is_finished(tmp_path: Path) -> None:
+    listings: dict[int, list[Listing]] = {1: []}
+    client = _client(listings)
+    notifier = Recorder()
+    no_items = Filters(exclude=(Rule.keyword("item"),))
+    with ListingStore(tmp_path / "test.db") as store:
+        # A shop without listings: the first poll with some is its first run
+        poller.run_once(client, store, notifier, 1)
+        assert not store.first_run_unfinished(1)
+        listings[1] = [make_listing(1)]
+        assert poller.run_once(client, store, notifier, 1, filters=no_items) == 0
+        assert not store.first_run_unfinished(1)
+        listings[1].append(make_listing(2, "Mug"))
+        assert poller.run_once(client, store, notifier, 1, filters=no_items) == 1
+        assert notifier.sent["all"] == [[2]]
+
+
+def test_queued_items_of_other_shops_pass_their_current_filters(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    path = tmp_path / "test.db"
+    shops = [Shop(1), Shop(2)]
+    listings = {1: [make_listing(1)], 2: [make_listing(2)]}
+    client = _client(listings)
+    notifier = Recorder()
+    start = time.time()
+    night = Schedule(
+        quiet_hours=f"{datetime.fromtimestamp(start):%H:%M}-"
+        f"{datetime.fromtimestamp(start + 3600):%H:%M}"
+    )
+    with ListingStore(path) as store, patch("time.time", return_value=start):
+        store.register_shops(shops)
+        for shop_id in (1, 2):
+            poller.run_once(client, store, notifier, shop_id, schedule=night)
+        listings[2] += [make_listing(3, "Gift card"), make_listing(4, "Mug")]
+        poller.run_once(client, store, notifier, 2, schedule=night)
+        assert len(store.pending()) == 2
+
+    # Restarted with a new filter for shop 2; shop 1 is polled first
+    filters = {1: Filters(), 2: Filters(exclude=(Rule.keyword("gift card"),))}
+    with ListingStore(path) as store, patch("time.time", return_value=start + 7200):
+        store.register_shops(shops)
+        sent = poller.run_once(
+            client, store, notifier, 1, schedule=night, filters=filters[1], shop_filters=filters
+        )
+        assert sent == 1
+        assert notifier.sent["all"] == [[4]]
+        assert store.listing(3).filtered  # type: ignore[union-attr]
+        assert store.polls()[-1].filtered == 0  # none of shop 1
+    assert "Filtered (exclude keyword 'gift card'): Gift card 3" in caplog.text

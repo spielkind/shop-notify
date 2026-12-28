@@ -51,6 +51,21 @@ HELD = """(
     OR EXISTS (SELECT 1 FROM shops h WHERE h.shop_id = {alias}.shop_id AND h.active = 0)
 )"""
 
+# Key in ``store_metadata`` while the first run of a shop (its ID is appended) isn't
+# finished: its listings are queued, but it isn't settled yet that they are notified
+FIRST_RUN = "first_run:"
+FIRST_RUN_UNFINISHED = f"""EXISTS (
+    SELECT 1 FROM store_metadata m WHERE m.key = '{FIRST_RUN}' || l.shop_id
+)"""
+
+# A failed delivery is retried after a minute, then after twice as long each time
+RETRY_DELAY = 60
+MAX_RETRY_DELAY = 3600
+# When a row ``o`` of the outbox may be tried again; 0 if it hasn't failed
+RETRY_AT = f"""COALESCE(
+    o.failed + MIN({RETRY_DELAY} << MIN(o.attempts - 1, 10), {MAX_RETRY_DELAY}), 0
+)"""
+
 # The listing events a notice of each kind arises from
 _SOURCE_EVENTS = {
     "new": ("new", "back"),
@@ -77,7 +92,8 @@ class GroupQueue:
     """Queued deliveries that failed at least once and are retried."""
     last_failure: datetime | None
     held: int
-    """Queued deliveries held: of shops no longer watched, or of listings without a shop."""
+    """Queued deliveries held: of shops no longer watched or whose first run isn't
+    finished, or of listings without a shop."""
     next_due: datetime | None
     """When the earliest of the other queued deliveries is due (sent with the next poll
     from then on); None if there is none."""
@@ -102,11 +118,13 @@ def queue_summary(db: sqlite3.Connection) -> list[GroupQueue]:
         queued, listings, failed, last_failure, held, due = db.execute(
             f"""SELECT COUNT(*), COUNT(DISTINCT o.listing_id), COALESCE(SUM(o.attempts > 0), 0),
                       MAX(o.failed), COALESCE(SUM(h.held), 0),
-                      MIN(CASE WHEN NOT h.held THEN MAX(o.queued, COALESCE(o.digest_slot, 0)) END)
+                      MIN(CASE WHEN NOT h.held
+                          THEN MAX(o.queued, COALESCE(o.digest_slot, 0), {RETRY_AT}) END)
                FROM notification_outbox o JOIN (
-                   SELECT listing_id, {HELD.format(alias="l")} AS held FROM listings l
+                   SELECT listing_id, ({HELD.format(alias="l")} OR {FIRST_RUN_UNFINISHED}) AS held
+                   FROM listings l
                ) h USING (listing_id)
-               WHERE o.group_name = ?""",  # constant condition
+               WHERE o.group_name = ?""",  # constant expressions
             (group,),
         ).fetchone()
         result.append(
@@ -363,6 +381,7 @@ class Outbox:
         )
 
     def ready(self, now: float) -> dict[str, list[Listing]]:
+        """The deliveries due now per target, without those waiting for their retry."""
         if not self.routes:
             return {}
         with self.db:
@@ -383,10 +402,11 @@ class Outbox:
             f"""SELECT o.target, l.result, o.notice, l.shop_id, s.name
                FROM notification_outbox o JOIN listings l USING(listing_id)
                LEFT JOIN shops s ON s.shop_id = l.shop_id
-               WHERE (o.digest_slot IS NULL OR o.digest_slot <= ?)
+               WHERE (o.digest_slot IS NULL OR o.digest_slot <= ?) AND {RETRY_AT} <= ?
                  AND NOT {HELD.format(alias="l")}
-               ORDER BY o.queued, o.listing_id""",
-            (now,),
+                 AND NOT {FIRST_RUN_UNFINISHED}
+               ORDER BY o.queued, o.listing_id""",  # constant conditions
+            (now, now),
         ).fetchall():
             item = Listing.model_validate_json(data)
             item.event = Notice.model_validate_json(notice)
@@ -440,12 +460,13 @@ class Outbox:
 
     def failed(self, target: str, items: Iterable[Listing]) -> None:
         """Count a failed delivery of the queued ``items`` to ``target``."""
+        now = time.time()  # the same for all, so that they are retried together
         with self.db:
             for item in items:
                 self.db.execute(
                     "UPDATE notification_outbox SET attempts = attempts + 1, failed = ? "
                     "WHERE target = ? AND listing_id = ?",
-                    (time.time(), target, item.listing_id),
+                    (now, target, item.listing_id),
                 )
 
     def acknowledge(self, target: str, items: Iterable[Listing]) -> None:
