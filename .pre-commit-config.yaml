@@ -15,19 +15,19 @@ repos:
       - id: gitleaks
 
   - repo: https://github.com/AleksaC/hadolint-py
-    rev: v2.15.1
+    rev: v2.17.0
     hooks:
       - id: hadolint
 
   - repo: https://github.com/crate-ci/typos
-    rev: v1.52.2
+    rev: v1.53.0
     hooks:
       - id: typos
         # Report only: the default --write-changes "corrects" German texts
         args: [--force-exclude]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.8
     hooks:
       - id: ruff-check
         args: [--fix]
